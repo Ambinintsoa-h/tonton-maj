@@ -28,7 +28,7 @@ import { applyAllDiffs, applyDiff, applyAddition, applyReplacementFuzzy, insertN
 import { weaveBriefLinks } from '../../utils/internalWeave';
 import { carryOverImages } from '../../utils/imageCarry';
 import { analyzeSeo } from '../../utils/seoCheck';
-import { editorMetaForArticle, defaultPublishDate } from '../../utils/editorMeta';
+import { editorMetaForArticle } from '../../utils/editorMeta';
 import {
   findFaqBlock, isInsideFaq, getQAGroups, findQAIndex, moveQAGroup, deleteQAGroup,
   insertQAAfter, serializeFaqBlock, removeFaqBlock, moveFaqBlockBySection,
@@ -561,11 +561,6 @@ export default function ArticleResult() {
     return m || null;
   }, [agent.editorMeta, agent.currentArticleId, currentArticle, cqItem]);
   const [seoGenerating,  setSeoGenerating]  = useState(false);
-  // Date de publication de la MAJ (optionnelle) — format input datetime-local
-  // « YYYY-MM-DDTHH:mm ». Pré-rempli à J-2 (decision Andrianina) : reste un
-  // champ normal, modifiable ou effaçable — vide = WordPress garde la date
-  // existante du post, exactement comme avant.
-  const [publishDate,    setPublishDate]    = useState(() => defaultPublishDate());
   // Ref pour n'auto-générer qu'une seule fois par analyse (évite les re-runs)
   const seoGeneratedRef = useRef(false);
 
@@ -769,7 +764,6 @@ export default function ArticleResult() {
       if (m.seoTitle)       setSeoTitle(m.seoTitle);
       if (m.seoDescription) setSeoDescription(m.seoDescription);
     }
-    if (m.publishDate) setPublishDate(m.publishDate);
     // featuredImgUrl : PAS restauré ici — toujours re-dérivé du HTML restauré /
     // wpData par l'effet dédié (déclaré plus bas, il gagnerait de toute façon)
     if (m.featuredImgMeta && (m.featuredImgMeta.alt || m.featuredImgMeta.caption)) {
@@ -1341,7 +1335,6 @@ export default function ArticleResult() {
         articleId: agent.currentArticleId || null,
         editedTitle, titleDirty,
         seoTitle, seoDescription,
-        publishDate,
         featuredImgMeta,
         selectedCategories, catsDirty,
       },
@@ -1355,7 +1348,6 @@ export default function ArticleResult() {
   const articleMetaRef = useRef(() => ({}));
   articleMetaRef.current = () => ({
     ...(seoTitle || seoDescription ? { seoMeta: { seoTitle, seoDescription } } : {}),
-    ...(publishDate ? { publishDate } : {}),
     ...(agent.instruction ? { instruction: agent.instruction } : {}),
     ...(titleDirty && editedTitle ? { editedTitle } : {}),
     // MODE AFFILIATION — un booléen, donc compatible avec l'exigence de ce bloc :
@@ -1583,7 +1575,7 @@ export default function ArticleResult() {
     if (!hasContent) return;
     triggerAutosave();
   }, [agent.wpData, agent.diff, agent.sources, agent.internalLinks, featuredImgUrl, hasContent, triggerAutosave,
-      editedTitle, seoTitle, seoDescription, publishDate, agent.instruction, featuredImgMeta, selectedCategories]);
+      editedTitle, seoTitle, seoDescription, agent.instruction, featuredImgMeta, selectedCategories]);
 
   // Flush au démontage (navigation vers Tickets, etc.) → ne rien perdre
   useEffect(() => {
@@ -2827,7 +2819,6 @@ export default function ArticleResult() {
         // (avant : perdues au Terminer, cf. capture « SEO Meta vides »)
         ...(editedTitle && titleDirty ? { editedTitle } : {}),
         ...(seoTitle || seoDescription ? { seoMeta: { seoTitle, seoDescription } } : {}),
-        ...(publishDate ? { publishDate } : {}),
         ...(agent.instruction ? { instruction: agent.instruction } : {}),
         // « Terminer » = action humaine → trace de dernière modification (Historique)
         lastModifiedAt:  Date.now(),
@@ -4369,8 +4360,11 @@ export default function ArticleResult() {
       // Mot-clé cible → focus keyphrase SEO (Yoast/RankMath/SEOPress)
       const focusKw = (agent.targetKeyword || currentArticle?.keyword || cqItem?.keyword || '').trim();
       if (focusKw) postData.focusKeyword = focusKw;
-      // Date de publication choisie dans l'outil (optionnelle) → ISO 8601
-      if (publishDate) postData.date = new Date(publishDate).toISOString();
+      // Date de MAJ = TOUJOURS l'instant réel de la publication (ISO 8601).
+      // Décision Andrianina, 02/12/2026 : plus de J-2 ni de date choisie à la
+      // main — le calendrier « Date MAJ » a été retiré, personne n'a la main
+      // dessus. lastmod = jour où la MAJ est publiée via Tonton.
+      postData.date = new Date().toISOString();
 
       result = await updatePost(site, postToUse.id, postData, postToUse.postType || 'posts');
       const postLabel = postToUse.title?.rendered || postToUse.slug || 'article';
@@ -5753,28 +5747,6 @@ export default function ArticleResult() {
                       }`}>{seoDescription.length}/155</span>
                     </div>
 
-                    {/* Date de publication de la MAJ (optionnelle) */}
-                    <div className="flex items-center gap-2 pt-1">
-                      <span className="text-[10px] font-medium text-gray-400 w-20 shrink-0">Date MAJ</span>
-                      <input
-                        type="datetime-local"
-                        value={publishDate}
-                        onChange={e => setPublishDate(e.target.value)}
-                        className="flex-1 bg-gray-50 border border-gray-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-black/20 min-w-0"
-                      />
-                      {publishDate ? (
-                        <button
-                          type="button"
-                          onClick={() => setPublishDate('')}
-                          title="Réinitialiser (garder la date WordPress existante)"
-                          className="shrink-0 text-[10px] text-gray-400 hover:text-red-500 px-1"
-                        >
-                          effacer
-                        </button>
-                      ) : (
-                        <span className="text-[10px] text-gray-400 shrink-0 w-28 text-right">date WP inchangée</span>
-                      )}
-                    </div>
                     </>)}
 
                     {/* Le champ « Instruction » a été retiré d'ici : la consigne libre
