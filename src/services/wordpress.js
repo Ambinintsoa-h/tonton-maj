@@ -141,9 +141,10 @@ export const updatePost = async (site, postId, postData, postType = 'posts') => 
   if (postData.featured_media !== undefined) body.featured_media = postData.featured_media;
   // Catégories
   if (postData.categories?.length) body.categories = postData.categories;
-  // Date de publication (optionnelle) : ISO 8601. WP attend l'heure locale du
-  // site dans `date` (et `date_gmt` en UTC). On envoie `date` ; WP recalcule le GMT.
-  if (postData.date) body.date = postData.date;
+  // Date de PUBLICATION : jamais modifiée par une mise à jour (décision
+  // Andrianina, 03/12/2026). `date` / `date_gmt` ne partent pas, même si un
+  // appelant les fournit. WordPress pose seul `modified` (= lastmod) à
+  // l'enregistrement : c'est la date de la MAJ.
   // SEO Meta (Yoast SEO + SEOPress + RankMath) — WP ignore silencieusement les
   // champs des plugins absents. On écrit meta title/description ET le mot-clé
   // cible (« focus keyphrase » / « Expression clé principale »).
@@ -168,8 +169,10 @@ export const updatePost = async (site, postId, postData, postType = 'posts') => 
       } : {}),
     };
   }
-  // Sécurité : jamais d'auteur dans une mise à jour
+  // Sécurité : jamais d'auteur ni de date de publication dans une mise à jour
   delete body.author;
+  delete body.date;
+  delete body.date_gmt;
 
   const result = await wpRequest(site, 'POST', `/wp-json/wp/v2/${type}/${postId}`, body);
   if (!result.success) return result;
