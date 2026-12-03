@@ -4360,11 +4360,12 @@ export default function ArticleResult() {
       // Mot-clé cible → focus keyphrase SEO (Yoast/RankMath/SEOPress)
       const focusKw = (agent.targetKeyword || currentArticle?.keyword || cqItem?.keyword || '').trim();
       if (focusKw) postData.focusKeyword = focusKw;
-      // Date de MAJ = TOUJOURS l'instant réel de la publication (ISO 8601).
-      // Décision Andrianina, 02/12/2026 : plus de J-2 ni de date choisie à la
-      // main — le calendrier « Date MAJ » a été retiré, personne n'a la main
-      // dessus. lastmod = jour où la MAJ est publiée via Tonton.
-      postData.date = new Date().toISOString();
+      // AUCUNE date envoyée. Dans l'API WordPress, `date` est la date de
+      // PUBLICATION (« Publié le ») : elle ne doit JAMAIS changer. La date de
+      // MODIFICATION (`modified`, le lastmod du sitemap) est posée par WordPress
+      // lui-même à l'instant de l'enregistrement — c'est exactement la date de la
+      // MAJ. Décision Andrianina, 03/12/2026 (la PR #426 envoyait `date` = maintenant
+      // et écrasait la date de publication : constaté en test).
 
       result = await updatePost(site, postToUse.id, postData, postToUse.postType || 'posts');
       const postLabel = postToUse.title?.rendered || postToUse.slug || 'article';
