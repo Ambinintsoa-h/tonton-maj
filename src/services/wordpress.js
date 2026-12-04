@@ -169,6 +169,11 @@ export const updatePost = async (site, postId, postData, postType = 'posts') => 
       } : {}),
     };
   }
+  // Métas des sites « spam update » (date de MAJ, crédit rédacteur, validation
+  // rédacteur en chef) — voir utils/majOptions.js. Absentes = rien ne change.
+  if (postData.extraMeta && Object.keys(postData.extraMeta).length) {
+    body.meta = { ...(body.meta || {}), ...postData.extraMeta };
+  }
   // Sécurité : jamais d'auteur ni de date de publication dans une mise à jour
   delete body.author;
   delete body.date;
@@ -177,6 +182,25 @@ export const updatePost = async (site, postId, postData, postType = 'posts') => 
   const result = await wpRequest(site, 'POST', `/wp-json/wp/v2/${type}/${postId}`, body);
   if (!result.success) return result;
   return { success: true, postId: result.data.id, link: result.data.link };
+};
+
+/**
+ * Options de publication d'une MAJ (sites « spam update ») : lit les métas du post
+ * (context=edit) et la liste des rédacteurs en chef (GET /wp-json/cs/v1/chefs,
+ * ajoutée à redacteur-en-chef.php). Un site sans ces mu-plugins renvoie des
+ * options vides — jamais une erreur bloquante.
+ * Retourne { post, chefs } ; post = null si la lecture a échoué.
+ */
+export const getMajOptions = async (site, postId, postType = 'posts') => {
+  if (postType !== 'posts' || !postId) return { post: null, chefs: [] };
+  const [p, c] = await Promise.all([
+    wpRequest(site, 'GET', `/wp-json/wp/v2/posts/${postId}?context=edit&_fields=id,type,status,meta`),
+    wpRequest(site, 'GET', '/wp-json/cs/v1/chefs'),
+  ]);
+  return {
+    post:  p.success ? p.data : null,
+    chefs: c.success && Array.isArray(c.data) ? c.data : [],
+  };
 };
 
 /**
