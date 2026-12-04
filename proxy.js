@@ -2371,6 +2371,15 @@ let googleSheetSyncInstance = null;
 // Export « MAJ » vers Google Sheets (src/server/majSheetExport.js) -- même
 // partage que ci-dessus entre son cron (15 min) et POST /api/internal/maj-sheet-export.
 let majSheetExportInstance = null;
+// Export « Mises à jour plateforme » (src/server/majPlateformeExport.js) : une
+// ligne par MAJ faite dans Tonton, vers le Sheet « Logs des actions rédacteurs
+// sites Publithings » (rempli chaque matin par le script d'Angelo depuis
+// WordPress). Cron QUOTIDIEN + POST /api/internal/maj-plateforme-export.
+let majPlateformeExportInstance = null;
+// Sheet cible par défaut (demande du 04/12/2026) ; réglage serveur
+// `googleSheetsPlateformeExportId` pour en changer sans redéployer.
+const PLATEFORME_SHEET_ID_DEFAUT = '1yWUg1Py3sKT8lygU8H48YBGTbbGqEbgLD_Y_Qo8t-Mc';
+const plateformeSheetId = (settings) => settings.googleSheetsPlateformeExportId || PLATEFORME_SHEET_ID_DEFAUT;
 // Lecture de l'onglet « Commande MAJ » (src/server/commandeMajSheet.js).
 let commandeMajSyncInstance = null;
 // Clé de compte de service : réglage Paramètres en priorité (comme gsheet-sync),
@@ -2533,6 +2542,57 @@ if (DATA_BACKEND === 'mysql') {
     runMajSheetExportTick();
     setInterval(runMajSheetExportTick, 15 * 60 * 1000);
   }, 40000);
+
+  // ─── Export « Mises à jour plateforme » (sortant, QUOTIDIEN) ────────────────
+  // Une ligne par MAJ faite dans Tonton (article × rédacteur), vers l'onglet
+  // « Mises à jour plateforme » du Sheet d'Angelo. Les MAJ partent sur WordPress
+  // sous le compte technique du site : sans cet onglet, le suivi par rédacteur
+  // (construit depuis WordPress) ne les voit pas. ID WordPress et auteur
+  // d'origine retrouvés par l'API WP (cache wp_post_cache).
+  const { createMajPlateformeExport } = require('./src/server/majPlateformeExport');
+  majPlateformeExportInstance = createMajPlateformeExport({
+    getPool: getGsheetPool,
+    loadSites: async () => {
+      const [rows] = await getGsheetPool().query('SELECT id, url, username, app_password FROM wordpress_sites');
+      const dec = (v) => { try { return require('./crypto-util').decrypt(v) || ''; } catch { return ''; } };
+      return rows.filter((r) => r.url && r.username && r.app_password)
+        .map((r) => ({ id: r.id, url: r.url, username: r.username, password: dec(r.app_password) }));
+    },
+    wpGet: async (site, wpPath) => {
+      await assertSafeUrl(site.url, 'URL du site WP');
+      const auth = Buffer.from(`${site.username}:${site.password}`).toString('base64');
+      const resp = await axios.get(`${site.url.replace(/\/$/, '')}${wpPath}`, {
+        headers: { Authorization: `Basic ${auth}` }, timeout: 20000,
+      });
+      return resp.data;
+    },
+    onLog: (msg) => console.log(msg),
+  });
+  // Un passage par jour, après 05:00 heure de Paris (avant la lecture du matin).
+  // Le jour du dernier passage est gardé en mémoire : un redémarrage relance
+  // un passage — sans risque, l'onglet est remplacé à l'identique.
+  let majPlateformeDernierJour = null;
+  const runMajPlateformeTick = async () => {
+    const paris = new Date().toLocaleString('sv-SE', { timeZone: 'Europe/Paris' }); // « AAAA-MM-JJ HH:MM:SS »
+    const jour = paris.slice(0, 10);
+    if (Number(paris.slice(11, 13)) < 5 || majPlateformeDernierJour === jour) return;
+    const settings = readServerSettings();
+    const { serviceAccount, error } = loadGoogleServiceAccount(settings);
+    if (!serviceAccount) {
+      console.error(`[maj-plateforme] Clé de compte de service ${error}`);
+      return;
+    }
+    try {
+      await majPlateformeExportInstance.runExport(serviceAccount, plateformeSheetId(settings));
+      majPlateformeDernierJour = jour;
+    } catch (e) {
+      console.error('[maj-plateforme] Export échoué :', e.message);
+    }
+  };
+  setTimeout(() => {
+    runMajPlateformeTick();
+    setInterval(runMajPlateformeTick, 15 * 60 * 1000);
+  }, 60000);
 
   // ─── Onglet « Commande MAJ » (entrant : la console écrit, Tonton lit) ───────
   // Même circuit que gsheet-sync (gsheet_staged_items, lancement = clic humain
@@ -3213,6 +3273,29 @@ app.post('/api/internal/gsheet-sync', requireAuth, requireRole('super_admin', 'm
   } catch (e) {
     console.error('[proxy] /api/internal/gsheet-sync erreur:', e.message);
     res.status(500).json({ error: safeError(e, 'Synchronisation Google Sheet échouée') });
+  }
+});
+
+/**
+ * POST /api/internal/maj-plateforme-export — export immédiat de l'onglet
+ * « Mises à jour plateforme » (src/server/majPlateformeExport.js), exactement
+ * comme le cron quotidien. Sert au premier remplissage et aux vérifications.
+ */
+app.post('/api/internal/maj-plateforme-export', requireAuth, requireRole('super_admin', 'manager'), async (req, res) => {
+  if (DATA_BACKEND !== 'mysql' || !majPlateformeExportInstance) {
+    return res.status(400).json({ error: 'Indisponible dans ce mode' });
+  }
+  const settings = readServerSettings();
+  const { serviceAccount, error } = loadGoogleServiceAccount(settings);
+  if (!serviceAccount) {
+    return res.status(500).json({ error: `Clé de compte de service Google ${error} -- vérifie Paramètres.` });
+  }
+  try {
+    const result = await majPlateformeExportInstance.runExport(serviceAccount, plateformeSheetId(settings));
+    res.json({ ok: true, ...result });
+  } catch (e) {
+    console.error('[proxy] /api/internal/maj-plateforme-export erreur:', e.message);
+    res.status(500).json({ error: safeError(e, 'Export « Mises à jour plateforme » échoué') });
   }
 });
 
