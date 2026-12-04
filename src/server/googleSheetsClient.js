@@ -100,11 +100,33 @@ const quoteTab = (tab) => `'${String(tab).replace(/'/g, "''")}'`;
  * @param {Array<Array<string|number>>} rows  en-tête incluse (ligne 1)
  * @returns {Promise<{ rows:number }>}
  */
+/**
+ * VERROU — Sheets d'AUTRES équipes, partagés avec Tonton pour UN onglet précis.
+ * Condition posée par Andrianina (04/12/2026) en partageant le Sheet d'Angelo :
+ * « ne jamais, jamais modifier d'autres onglets ou cellules que celui destiné à
+ * être mis à jour ». Toute écriture de Tonton passe par replaceTabValues ou
+ * ensureTab ci-dessous : un onglet hors liste y est REFUSÉ avant le moindre
+ * appel à Google, quel que soit le réglage ou le code appelant. Ne jamais
+ * élargir cette liste sans accord explicite du propriétaire du Sheet.
+ */
+const ONGLETS_AUTORISES = Object.freeze({
+  // « Logs des actions rédacteurs sites Publithings » (propriétaire : Angelo)
+  '1yWUg1Py3sKT8lygU8H48YBGTbbGqEbgLD_Y_Qo8t-Mc': Object.freeze(['Mises à jour plateforme']),
+});
+
+const verifierEcritureAutorisee = (spreadsheetId, tab) => {
+  const autorises = ONGLETS_AUTORISES[spreadsheetId];
+  if (autorises && !autorises.includes(tab)) {
+    throw new Error(`Écriture refusée : dans ce Google Sheet, Tonton ne peut modifier que l'onglet « ${autorises.join(' », « ')} » (demandé : « ${tab} »).`);
+  }
+};
+
 const replaceTabValues = async (serviceAccount, spreadsheetIdOrUrl, tabName, rows) => {
   const tab = String(tabName || '').trim();
   if (!tab) throw new Error("Nom d'onglet requis pour écrire dans le Google Sheet");
   const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
   if (!spreadsheetId) throw new Error('Identifiant du Google Sheet manquant');
+  verifierEcritureAutorisee(spreadsheetId, tab);
   const token = await getAccessToken(serviceAccount, SCOPE_WRITE);
   const headers = { Authorization: `Bearer ${token}` };
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}`;
@@ -137,6 +159,7 @@ const ensureTab = async (serviceAccount, spreadsheetIdOrUrl, tabName, headerRow)
   if (!tab) throw new Error("Nom d'onglet requis pour écrire dans le Google Sheet");
   const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
   if (!spreadsheetId) throw new Error('Identifiant du Google Sheet manquant');
+  verifierEcritureAutorisee(spreadsheetId, tab);
   const token = await getAccessToken(serviceAccount, SCOPE_WRITE);
   const headers = { Authorization: `Bearer ${token}` };
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}`;
@@ -151,4 +174,4 @@ const ensureTab = async (serviceAccount, spreadsheetIdOrUrl, tabName, headerRow)
   return { created: true };
 };
 
-module.exports = { fetchSheetValues, replaceTabValues, ensureTab, quoteTab, extractSpreadsheetId, getAccessToken, SCOPE, SCOPE_WRITE };
+module.exports = { fetchSheetValues, replaceTabValues, ensureTab, quoteTab, extractSpreadsheetId, getAccessToken, SCOPE, SCOPE_WRITE, ONGLETS_AUTORISES };

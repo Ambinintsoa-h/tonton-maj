@@ -107,3 +107,37 @@ describe('ensureTab', () => {
     expect(axios.post.mock.calls.some(([u]) => u.endsWith(':batchUpdate') || u.includes(':clear'))).toBe(false);
   });
 });
+
+describe('VERROU — Sheet d Angelo : un seul onglet modifiable', () => {
+  const ANGELO = '1yWUg1Py3sKT8lygU8H48YBGTbbGqEbgLD_Y_Qo8t-Mc';
+
+  it('l onglet autorisé passe', async () => {
+    await client.replaceTabValues(SA, ANGELO, 'Mises à jour plateforme', [['a']]);
+    expect(axios.put).toHaveBeenCalled();
+  });
+
+  it('tout autre onglet est refusé AVANT le moindre appel à Google', async () => {
+    for (const tab of ['MAJ', 'Sessions', 'Contenus', 'Lisez-moi', 'Commande MAJ']) {
+      await expect(client.replaceTabValues(SA, ANGELO, tab, [['x']])).rejects.toThrow(/Écriture refusée/);
+      await expect(client.ensureTab(SA, ANGELO, tab, ['x'])).rejects.toThrow(/Écriture refusée/);
+    }
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(axios.put).not.toHaveBeenCalled();
+  });
+
+  it('le verrou tient aussi avec l URL complète du Sheet', async () => {
+    const url = `https://docs.google.com/spreadsheets/d/${ANGELO}/edit?gid=2101642729#gid=2101642729`;
+    await expect(client.replaceTabValues(SA, url, 'Sessions', [['x']])).rejects.toThrow(/Écriture refusée/);
+  });
+
+  it('les autres Sheets ne sont pas concernés', async () => {
+    await client.replaceTabValues(SA, 'AUTRE_SHEET_ID', 'MAJ', [['a']]);
+    expect(axios.put).toHaveBeenCalled();
+  });
+
+  it('la liste est figée', () => {
+    expect(Object.isFrozen(client.ONGLETS_AUTORISES)).toBe(true);
+    expect(client.ONGLETS_AUTORISES[ANGELO]).toEqual(['Mises à jour plateforme']);
+  });
+});
