@@ -2562,7 +2562,7 @@ if (DATA_BACKEND === 'mysql') {
       await assertSafeUrl(site.url, 'URL du site WP');
       const auth = Buffer.from(`${site.username}:${site.password}`).toString('base64');
       const resp = await axios.get(`${site.url.replace(/\/$/, '')}${wpPath}`, {
-        headers: { Authorization: `Basic ${auth}` }, timeout: 20000,
+        headers: { Authorization: `Basic ${auth}` }, timeout: 10000, // un site lent ne doit pas tenir tout le passage
       });
       return resp.data;
     },
