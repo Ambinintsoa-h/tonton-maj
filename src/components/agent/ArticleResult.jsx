@@ -18,7 +18,8 @@ import { exportAsText, exportAsHtml, exportAsMarkdown, copyToClipboard, stripPar
 // déposait un article sur le site sans jamais mettre à jour celui qu'on visait.
 // L'export reste en place dans le service (utilisé ailleurs / réutilisable) ;
 // c'est l'éditeur qui ne crée plus rien à l'aveugle.
-import { updatePost, findPostByUrl } from '../../services/wordpress';
+import { updatePost, findPostByUrl, getMajOptions } from '../../services/wordpress';
+import { parseMajOptions, buildMajMeta, META_DATE_MAJ, META_VALIDE_PAR } from '../../utils/majOptions';
 import BubbleToolbar from './BubbleToolbar';
 import TableToolbar from './TableToolbar';
 import DocNavigator from './DocNavigator';
@@ -454,6 +455,13 @@ export default function ArticleResult() {
   const [showExport, setShowExport] = useState(false);
   const [showWP, setShowWP] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  // Options MAJ des sites « spam update » — voir utils/majOptions.js (04/12/2026).
+  // Lues dans le menu Publier dès que la cible WordPress est connue ; null = site
+  // sans les mu-plugins (ou pas encore lu) → rien n'est affiché ni envoyé.
+  const [majOptions,           setMajOptions]           = useState(null);
+  const [cocherDateMaj,        setCocherDateMaj]        = useState(true);   // l'étape que les rédacs faisaient à la main
+  const [cocherValidationChef, setCocherValidationChef] = useState(false);  // affirmation publique : jamais cochée d'office
+  const [chefChoisi,           setChefChoisi]           = useState(null);
   // Popup d'avertissement à la publication (PublishNoticeDialog) — remplace les
   // window.confirm() natifs de handlePublish. `resolve` est la fonction de la
   // Promise en attente : askConfirm() bloque le flux async de handlePublish
@@ -3953,6 +3961,26 @@ export default function ArticleResult() {
   const articleSite  = articleSiteId ? wpSites.find(s => s.id === articleSiteId) : null;
   const publishSites = articleSite ? [articleSite] : wpSites;
 
+  // Options MAJ : relues à chaque ouverture du menu Publier sur une cible connue.
+  // Une lecture en échec laisse `majOptions` à null : la publication reste celle
+  // d'avant (aucune case, aucune méta envoyée).
+  useEffect(() => {
+    setMajOptions(null);
+    const site = publishSites.find(s => s.id === showWP);
+    if (!site || !wpFoundPost?.id || (wpFoundPost.postType || 'posts') !== 'posts') return undefined;
+    let annule = false;
+    getMajOptions(site, wpFoundPost.id, 'posts').then(({ post, chefs }) => {
+      if (annule || !post) return;
+      const o = parseMajOptions(post, chefs);
+      setMajOptions(o);
+      setCocherDateMaj(true);
+      setCocherValidationChef(false);
+      setChefChoisi(o.chefs[0]?.id ?? null);
+    });
+    return () => { annule = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showWP, wpFoundPost?.id]);
+
   // ── « Cet article a DÉJÀ été publié » ──────────────────────────────────────
   // Les deux actions du menu sont irréversibles — l'une met en ligne, l'autre
   // RETIRE l'article du site public — et rien ne disait qu'un collègue était
@@ -4367,13 +4395,26 @@ export default function ArticleResult() {
       // MAJ. Décision Andrianina, 03/12/2026 (la PR #426 envoyait `date` = maintenant
       // et écrasait la date de publication : constaté en test).
 
+      // Options MAJ (sites « spam update ») : date de MAJ + crédit au rédacteur,
+      // validation par le rédacteur en chef. Vide sur les autres sites.
+      const majMeta = buildMajMeta({
+        options: majOptions, postId: postToUse.id, wantDraft,
+        cocherDate: cocherDateMaj, cocherValidation: cocherValidationChef,
+        chefId: chefChoisi, email: authUser?.email,
+      });
+      if (Object.keys(majMeta).length) postData.extraMeta = majMeta;
+
       result = await updatePost(site, postToUse.id, postData, postToUse.postType || 'posts');
       const postLabel = postToUse.title?.rendered || postToUse.slug || 'article';
       if (result.success) {
         if (wantDraft) {
           toast.success(`« ${postLabel} » repassé en brouillon sur ${site.name} — retiré du site public jusqu'à republication.`, { duration: 7000 });
         } else {
-          toast.success(`Article mis à jour sur ${site.name} !`, { duration: 6000 });
+          const majExtras = [
+            majMeta[META_DATE_MAJ] ? 'date de MAJ = aujourd’hui' : null,
+            majMeta[META_VALIDE_PAR] ? `validé par ${majOptions?.chefs.find(c => c.id === majMeta[META_VALIDE_PAR])?.name || 'le rédacteur en chef'}` : null,
+          ].filter(Boolean);
+          toast.success(`Article mis à jour sur ${site.name} !${majExtras.length ? ` (${majExtras.join(' · ')})` : ''}`, { duration: 6000 });
           // ?nocache systématique : la page ouverte est la version FRAÎCHE, pas
           // celle du cache WordPress/CDN (l'équipe croyait la MAJ non appliquée).
           if (result.link) window.open(withNoCache(result.link), '_blank');
@@ -5117,6 +5158,61 @@ export default function ArticleResult() {
                                   </div>
                                 )}
                               </div>
+
+                              {/* ── Options MAJ des sites « spam update » (utils/majOptions.js) ──
+                                  Affichées SEULEMENT si le site porte les mu-plugins : ailleurs,
+                                  rien ne change. Remplacent l'étape manuelle sur WordPress
+                                  (case « Changer la date de mise à jour pour aujourd'hui »). */}
+                              {majOptions && (majOptions.supportsDateMaj || majOptions.supportsValidation) && (
+                                <div className="px-3 py-2 rounded-lg bg-gray-50 border border-gray-100 space-y-2">
+                                  {majOptions.supportsDateMaj && (
+                                    <label className="flex items-start gap-2 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={cocherDateMaj}
+                                        onChange={e => setCocherDateMaj(e.target.checked)}
+                                        className="w-3.5 h-3.5 mt-0.5 rounded accent-indigo-600 shrink-0"
+                                      />
+                                      <span className="text-[11px] text-gray-700 leading-snug">
+                                        Changer la date de mise à jour pour aujourd’hui
+                                        {majOptions.supportsMajPar && authUser?.email && (
+                                          <span className="block text-[10px] text-gray-400">MAJ créditée à {authUser.email}</span>
+                                        )}
+                                      </span>
+                                    </label>
+                                  )}
+                                  {majOptions.supportsValidation && (
+                                    <div>
+                                      <label className="flex items-start gap-2 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={cocherValidationChef}
+                                          onChange={e => setCocherValidationChef(e.target.checked)}
+                                          className="w-3.5 h-3.5 mt-0.5 rounded accent-indigo-600 shrink-0"
+                                        />
+                                        <span className="text-[11px] text-gray-700 leading-snug">
+                                          Validé par le rédacteur en chef
+                                          {majOptions.chefs.length === 1 ? ` (${majOptions.chefs[0].name})` : ''}
+                                          <span className="block text-[10px] text-gray-400">
+                                            {majOptions.reviewedBy
+                                              ? `Actuellement : ${majOptions.chefs.find(c => c.id === majOptions.reviewedBy)?.name || `compte n°${majOptions.reviewedBy}`} — décoché = inchangé`
+                                              : 'Affiche « Relu, corrigé et validé par » sur l’article'}
+                                          </span>
+                                        </span>
+                                      </label>
+                                      {cocherValidationChef && majOptions.chefs.length > 1 && (
+                                        <select
+                                          value={chefChoisi ?? ''}
+                                          onChange={e => setChefChoisi(Number(e.target.value))}
+                                          className="mt-1 ml-5 w-[calc(100%-1.25rem)] bg-white border border-gray-200 rounded-lg px-2 py-1 text-[11px]"
+                                        >
+                                          {majOptions.chefs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                        </select>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
 
                               {/* ── Choix 1 : Publier sur le site (en ligne) ── */}
                               <button
