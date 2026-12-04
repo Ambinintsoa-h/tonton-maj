@@ -153,3 +153,39 @@ describe('runExport', () => {
     expect(replace).toHaveBeenCalled();
   });
 });
+
+describe('runExport — passage borné (correctif du 04/12/2026)', () => {
+  const site = { id: 's1', url: 'https://formation.net', username: 'a', password: 'x' };
+
+  it('mots comptés depuis le HTML chargé par lots, pas dans la requête principale', async () => {
+    const sqls = [];
+    const pool = { query: jest.fn(async (sql) => {
+      sqls.push(sql);
+      if (/FROM article_time/.test(sql)) return [[row({ original_content: undefined, updated_content: undefined })]];
+      if (/FROM articles WHERE id IN/.test(sql)) return [[{ id: 'art1', original_content: '<p>a b c</p>', updated_content: '<p>a b c d e</p>' }]];
+      return [[]];
+    }) };
+    const replace = jest.fn(async () => ({}));
+    await createMajPlateformeExport({ getPool: () => pool, loadSites: async () => [site], wpGet: async () => [], replaceTabValuesFn: replace, now: () => NOW }).runExport({}, 'S');
+    const principale = sqls.find((q) => /FROM article_time/.test(q));
+    expect(principale).not.toMatch(/original_content|updated_content/);
+    const l = replace.mock.calls[0][3][1];
+    expect(l[10]).toBe(3);
+    expect(l[11]).toBe(5);
+  });
+
+  it('budget de résolution dépassé : arrêt, l onglet est écrit quand même', async () => {
+    const urls = ['https://formation.net/a/', 'https://formation.net/b/', 'https://formation.net/c/', 'https://formation.net/d/', 'https://formation.net/e/', 'https://formation.net/f/', 'https://formation.net/g/', 'https://formation.net/h/'];
+    const pool = { query: jest.fn(async (sql) => {
+      if (/FROM article_time/.test(sql)) return [urls.map((u, i) => row({ article_id: `a${i}`, article_url: u, time_url: u }))];
+      return [[]];
+    }) };
+    let t = NOW;
+    const horloge = () => t;
+    const wpGet = jest.fn(async () => { t += 100 * 1000; return []; }); // chaque appel « coûte » 100 s
+    const replace = jest.fn(async () => ({}));
+    await createMajPlateformeExport({ getPool: () => pool, loadSites: async () => [site], wpGet, replaceTabValuesFn: replace, now: horloge }).runExport({}, 'S');
+    expect(wpGet.mock.calls.length).toBeLessThan(urls.length); // pas tout résolu
+    expect(replace.mock.calls[0][3]).toHaveLength(urls.length + 1); // toutes les lignes, en-tête comprise
+  });
+});

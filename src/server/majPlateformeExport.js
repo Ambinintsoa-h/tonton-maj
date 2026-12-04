@@ -32,7 +32,10 @@ const { replaceTabValues: defaultReplaceTabValues } = require('./googleSheetsCli
 const PLATEFORME_TAB = 'Mises à jour plateforme';
 const TIME_ZONE = 'Europe/Paris';
 const MOIS_CONSERVES = 13;
-const MAX_RESOLUTIONS = 250; // appels WordPress max par passage (le reste au passage suivant)
+const MAX_RESOLUTIONS = 250; // articles résolus max par passage (le reste au passage suivant)
+const BUDGET_RESOLUTION_MS = 90 * 1000; // au-delà, on arrête de résoudre et on écrit l'onglet
+const RESOLUTIONS_PARALLELES = 6; // appels WordPress simultanés
+const LOT_CONTENUS = 100; // articles dont on charge le HTML à la fois, pour compter les mots
 const RETRY_ECHEC_MS = 7 * 24 * 3600 * 1000; // une URL introuvable est retentée au bout de 7 jours
 
 const HEADER = [
@@ -148,8 +151,8 @@ const buildRows = (rows = [], cache = new Map(), depuis = 0) => {
           redacteurOf(r),
           r.email || '',
           wp.author_name || '',
-          countWords(r.original_content) ?? '',
-          countWords(r.updated_content) ?? '',
+          ('mots_avant' in r ? r.mots_avant : countWords(r.original_content)) ?? '',
+          ('mots_apres' in r ? r.mots_apres : countWords(r.updated_content)) ?? '',
           typeOf(data, r.batch_type),
           r.published_at ? 'Envoyée sur WordPress' : 'Non envoyée',
           formatParis(r.published_at),
@@ -172,7 +175,7 @@ const depuisMs = (now) => {
 const ROWS_SQL = `
   SELECT t.article_id, t.user_id, t.user_name, t.title AS time_title, t.url AS time_url,
          t.total_active_minutes, t.started_at, t.last_activity_at, t.published_at,
-         a.title AS article_title, a.url AS article_url, a.original_content, a.updated_content, a.data,
+         a.title AS article_title, a.url AS article_url, a.data,
          u.email, u.username, u.first_name, u.last_name,
          (SELECT bi.maj_type FROM batch_items bi WHERE bi.article_id = t.article_id
            ORDER BY COALESCE(bi.completed_at, bi.started_at, 0) DESC LIMIT 1) AS batch_type
@@ -235,7 +238,9 @@ function createMajPlateformeExport(deps) {
     const siteOf = (url) => sites.find((s) => domainOf(s.url) && domainOf(s.url) === domainOf(url));
     const auteurs = new Map(); // `${siteId}:${authorId}` -> nom
 
-    for (const url of aFaire) {
+    const debut = now();
+    let fait = 0;
+    const resoudreUne = async (url) => {
       const site = siteOf(url);
       const slug = slugOf(url);
       let res = { url, site_id: site ? site.id : null, post_id: null, author_id: null, author_name: null, resolved_at: t, error: null };
@@ -272,8 +277,19 @@ function createMajPlateformeExport(deps) {
           [String(url).slice(0, 512), res.site_id, res.post_id, res.author_id, res.author_name, res.resolved_at, res.error]);
       } catch { /* le cache est un confort : son échec ne bloque rien */ }
       cache.set(url, res);
-    }
-    onLog(`[maj-plateforme] ${aFaire.length} article(s) résolu(s) sur WordPress (${aFaire.filter((u) => cache.get(u)?.post_id).length} trouvé(s))`);
+      fait += 1;
+    };
+    // File partagée par RESOLUTIONS_PARALLELES ouvriers ; chacun s'arrête dès que
+    // le budget est dépassé : les URL restantes seront reprises au passage suivant.
+    const file = [...aFaire];
+    const ouvrier = async () => {
+      while (file.length && now() - debut < BUDGET_RESOLUTION_MS) {
+        await resoudreUne(file.shift());
+      }
+    };
+    await Promise.all(Array.from({ length: RESOLUTIONS_PARALLELES }, ouvrier));
+    const trouves = aFaire.filter((u) => cache.get(u)?.post_id).length;
+    onLog(`[maj-plateforme] ${fait} article(s) résolu(s) sur WordPress (${trouves} trouvé(s))${file.length ? `, ${file.length} reporté(s) au prochain passage` : ''}`);
     return cache;
   };
 
@@ -284,6 +300,22 @@ function createMajPlateformeExport(deps) {
       const depuis = depuisMs(now());
       const [rows] = await pool.query(ROWS_SQL, [depuis]);
       const urls = [...new Set(rows.map((r) => r.article_url || r.time_url).filter(Boolean))];
+      // Nombre de mots : HTML chargé par lots de LOT_CONTENUS articles, seul le
+      // compte est gardé (charger les ~2 000 articles d'un coup pesait des
+      // centaines de Mo et bloquait le premier passage).
+      const ids = [...new Set(rows.map((r) => r.article_id).filter(Boolean))];
+      const mots = new Map();
+      for (let i = 0; i < ids.length; i += LOT_CONTENUS) {
+        const lot = ids.slice(i, i + LOT_CONTENUS);
+        const [contenus] = await pool.query(
+          `SELECT id, original_content, updated_content FROM articles WHERE id IN (${lot.map(() => '?').join(',')})`, lot);
+        contenus.forEach((c) => mots.set(c.id, { avant: countWords(c.original_content), apres: countWords(c.updated_content) }));
+      }
+      rows.forEach((r) => {
+        const m = mots.get(r.article_id);
+        r.mots_avant = m ? m.avant : null;
+        r.mots_apres = m ? m.apres : null;
+      });
       const cache = await resoudre(pool, urls);
       const lignes = buildRows(rows, cache, depuis);
       await replaceTabValuesFn(serviceAccount, spreadsheetId, PLATEFORME_TAB, lignes);
