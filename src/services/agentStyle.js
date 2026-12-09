@@ -15,9 +15,13 @@
  */
 import { callClaudeWithProgress, makeTokenTracker, selectModel, calcCost } from './agent';
 import { parseJsonLoose } from './agentQat';
+import { langueOuDefaut } from '../utils/langues';
 import {
   flattenAiOccurrences, buildStyleFixPrompt, normalizeStyleProposals,
 } from '../utils/stylePrompt';
+
+const SYSTEME_EN = 'You are a style editor for an English-language publication. '
+  + 'You answer ONLY with valid JSON, with no text around it.';
 
 const SYSTEME = 'Tu es correctrice de style pour un média francophone. '
   + 'Tu réponds UNIQUEMENT par du JSON valide, sans aucun texte autour.';
@@ -28,6 +32,7 @@ const SYSTEME = 'Tu es correctrice de style pour un média francophone. '
  */
 export const runStyleFixAgent = async ({
   findings = [],
+  language = 'fr', // langue de l'article : pilote la consigne et les listes
   modelSelections = null, // choix de modèle par passe (settings.json) — null = défaut du registre
   modelPricing = null, // tarifs depuis settings.json — null = fallback hardcodé
   onStep = () => {},
@@ -43,8 +48,8 @@ export const runStyleFixAgent = async ({
   const res = await callClaudeWithProgress(
     null,
     {
-      system: SYSTEME,
-      messages: [{ role: 'user', content: buildStyleFixPrompt(occurrences) }],
+      system: langueOuDefaut(language).code === 'fr' ? SYSTEME : SYSTEME_EN,
+      messages: [{ role: 'user', content: buildStyleFixPrompt(occurrences, language) }],
       max_tokens: 8000,
       model: selectModel('style', modelSelections),
     },
@@ -57,7 +62,7 @@ export const runStyleFixAgent = async ({
   // `salvage` : une réponse coupée par la limite de tokens garde ses premières
   // propositions, plutôt que de tout perdre.
   const json = parseJsonLoose(String((res && res.text) || ''), { salvage: true });
-  const proposals = normalizeStyleProposals(json, occurrences);
+  const proposals = normalizeStyleProposals(json, occurrences, language);
 
   // Sans costUsd, cette passe s'affichait toujours à $0.0000 à l'écran (fmtUsd
   // traite `undefined` comme 0) — un coût réel mais invisible, jamais compté

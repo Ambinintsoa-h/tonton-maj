@@ -16,6 +16,7 @@
  */
 import { AI_IDS } from './styleFixes';
 import { VERBES_INTERDITS, PARTICIPES, CLICHES, META, MOTS_MAX_PHRASE } from './stylePatterns';
+import { LANGUE_DEFAUT, langueOuDefaut } from './langues';
 
 /**
  * LES PATTERNS INTERDITS VOYAGENT AVEC LE PROMPT — corrigé le 18 août 2026.
@@ -37,7 +38,7 @@ import { VERBES_INTERDITS, PARTICIPES, CLICHES, META, MOTS_MAX_PHRASE } from './
  * servent à la DÉTECTION. Les recopier ici les aurait fait diverger, et on aurait
  * proposé au rédacteur des corrections qu'on rejette ensuite.
  */
-const INTERDITS = [
+const INTERDITS_FR = [
   '',
   'JAMAIS ces tournures dans tes propositions — elles sont proscrites par la charte',
   'et une proposition qui en contient une sera REJETÉE automatiquement :',
@@ -51,7 +52,7 @@ const INTERDITS = [
 ].join('\n');
 
 /** Consigne par règle — ce que l'IA doit faire, pas seulement ce qu'elle doit éviter. */
-const CONSIGNE = {
+const CONSIGNE_FR = {
   // PHRASE AMPUTÉE — la seule consigne où l'IA doit AJOUTER du texte, et donc la
   // seule où elle peut inventer un fait. D'où la porte de sortie explicite : sans
   // certitude, elle renvoie la phrase telle quelle, et `normalizeStyleProposals`
@@ -69,6 +70,31 @@ const CONSIGNE = {
   phrases:    'Coupe en deux phrases, ou raccourcis sous 20 mots, sans rien perdre du contenu.',
   cliches:    'Supprime la formule creuse et garde uniquement l\'information.',
   meta:       'Supprime le méta-commentaire et garde l\'information factuelle.',
+};
+
+/** Mêmes interdits, lus dans la langue de l'article. */
+const interditsEN = (L) => [
+  '',
+  'NEVER use these phrasings in your proposals: the house style bans them,',
+  'and a proposal containing one will be REJECTED automatically:',
+  `- vague verbs: ${L.verbesInterdits.join(', ')}`,
+  `- present participles: ${L.participes.join(', ')}`,
+  `- cliches: ${L.cliches.join(' / ')}`,
+  `- meta-comments: ${L.meta.join(' / ')}`,
+  `- no sentence longer than ${MOTS_MAX_PHRASE} words.`,
+  '- no note such as "[to verify]", "(to confirm)" or "source needed":',
+  '  these are working notes and have no place in a published article.',
+].join('\n');
+
+/** Consigne par règle, en anglais. Même contrat que CONSIGNE_FR. */
+const CONSIGNE_EN = {
+  coupees:    'A word or punctuation mark is missing and the sentence is unreadable. Restore the missing word ONLY if the context makes it certain, and fix the merged punctuation. Add no new information, no figure, no date. If you are not certain of the missing word, return the sentence unchanged.',
+  verbes:     'Replace the vague verb with a precise, concrete one, without changing the meaning.',
+  participes: 'Turn the present participle into a finite verb ("which allows", "it avoids").',
+  passive:    'Put the subject in action: "Google indexes the page" rather than "the page is indexed by Google".',
+  phrases:    'Split into two sentences, or shorten below 20 words, without losing any content.',
+  cliches:    'Remove the empty phrase and keep only the information.',
+  meta:       'Remove the meta-comment and keep the factual information.',
 };
 
 const LIGNE = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -96,7 +122,27 @@ export const flattenAiOccurrences = (findings = []) => {
  * permettra de rattacher chaque réponse à son passage, sans dépendre d'une
  * correspondance de texte approximative.
  */
-export const buildStyleFixPrompt = (occurrences = []) => {
+/** Cadre du prompt en anglais : mêmes règles, même format de réponse. */
+const promptEN = (L, blocs) => [
+  'You fix WRITING PATTERNS in an article that is already written.',
+  '',
+  'Absolute rules:',
+  '- Rewrite ONLY the sentence provided, never the paragraph around it.',
+  '- Keep the language of the sentence provided: the article is in English.',
+  '- Do not change any figure, date, proper noun or unit.',
+  '- Do not add or remove any link.',
+  '- If a sentence is already correct, return it unchanged.',
+  interditsEN(L),
+  '',
+  ...blocs,
+  '',
+  'Answer ONLY with a JSON array, with no text around it:',
+  '[{ "n": 1, "apres": "the rewritten sentence" }]',
+].join('\n');
+
+export const buildStyleFixPrompt = (occurrences = [], langue = LANGUE_DEFAUT) => {
+  const L = langueOuDefaut(langue);
+  const fr = L.code === 'fr';
   const liste = Array.isArray(occurrences) ? occurrences : [];
   if (!liste.length) return '';
   const parRegle = {};
@@ -104,9 +150,10 @@ export const buildStyleFixPrompt = (occurrences = []) => {
 
   const blocs = Object.entries(parRegle).map(([id, occ]) => {
     const lignes = occ.map((o) => `${o.n}. ${o.terme ? `[${o.terme}] ` : ''}${o.extrait}`);
-    return [`## ${CONSIGNE[id] || 'Corrige le passage.'}`, ...lignes].join('\n');
+    return [`## ${(fr ? CONSIGNE_FR : CONSIGNE_EN)[id] || (fr ? 'Corrige le passage.' : 'Fix the passage.')}`, ...lignes].join('\n');
   });
 
+  if (!fr) return promptEN(L, blocs);
   return [
     'Tu corriges des PATTERNS D\'ÉCRITURE dans un article déjà rédigé.',
     '',
@@ -115,7 +162,7 @@ export const buildStyleFixPrompt = (occurrences = []) => {
     '- Ne change aucun chiffre, aucune date, aucun nom propre, aucune unité.',
     '- N\'ajoute ni ne supprime aucun lien.',
     '- Si une phrase est déjà correcte, renvoie-la à l\'identique.',
-    INTERDITS,
+    INTERDITS_FR,
     '',
     ...blocs,
     '',
@@ -155,7 +202,7 @@ const motifTerme = (terme) => new RegExp(
 );
 
 /** Notes de travail : jamais dans un article publié (demande Andrianina, août 2026). */
-const NOTE_DE_TRAVAIL = /\[[^\]]*(?:vérifier|verifier|confirmer|à sourcer|source manquante|todo)[^\]]*\]|\((?:à vérifier|a verifier|à confirmer|à sourcer)\)/i;
+const NOTE_DE_TRAVAIL = /\[[^\]]*(?:vérifier|verifier|confirmer|à sourcer|source manquante|todo|to verify|to confirm|source needed)[^\]]*\]|\((?:à vérifier|a verifier|à confirmer|à sourcer)\)/i;
 
 /**
  * Vrai si la proposition réintroduit un pattern que la phase 4 signalerait.
@@ -169,15 +216,18 @@ const NOTE_DE_TRAVAIL = /\[[^\]]*(?:vérifier|verifier|confirmer|à sourcer|sour
  */
 const PATTERNS_REJETES = [...VERBES_INTERDITS, ...PARTICIPES, ...CLICHES, ...META];
 
-const reintroduitUnPattern = (avant, apres) => {
+const rejetesDe = (L) => [...L.verbesInterdits, ...L.participes, ...L.cliches, ...L.meta];
+
+const reintroduitUnPattern = (avant, apres, rejetes = PATTERNS_REJETES) => {
   if (NOTE_DE_TRAVAIL.test(apres) && !NOTE_DE_TRAVAIL.test(avant)) return true;
-  return PATTERNS_REJETES.some((t) => {
+  return rejetes.some((t) => {
     const re = motifTerme(t);
     return re.test(apres) && !re.test(avant);
   });
 };
 
-export const normalizeStyleProposals = (brut, occurrences = []) => {
+export const normalizeStyleProposals = (brut, occurrences = [], langue = LANGUE_DEFAUT) => {
+  const rejetes = rejetesDe(langueOuDefaut(langue));
   const parNum = new Map((Array.isArray(occurrences) ? occurrences : []).map((o) => [o.n, o]));
   const items = Array.isArray(brut) ? brut : (brut && Array.isArray(brut.propositions) ? brut.propositions : []);
   const out = new Map();
@@ -190,7 +240,7 @@ export const normalizeStyleProposals = (brut, occurrences = []) => {
     if (apres === occ.extrait) return;                      // rien à corriger
     if (apres.length > occ.extrait.length * 2.5 + 40) return; // le modèle a débordé
     if (PORTE_BALISAGE.test(apres)) return;                 // verrou liens : balisage
-    if (reintroduitUnPattern(occ.extrait, apres)) return;   // corrige un pattern par un autre
+    if (reintroduitUnPattern(occ.extrait, apres, rejetes)) return;   // corrige un pattern par un autre
     const dejaLa = new Set(urlsDe(occ.extrait).map((u) => u.toLowerCase()));
     if (urlsDe(apres).some((u) => !dejaLa.has(u.toLowerCase()))) return; // lien ajouté
     out.set(n, { n, id: occ.id, avant: occ.extrait, apres });

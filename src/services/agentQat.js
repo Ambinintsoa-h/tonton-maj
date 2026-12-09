@@ -27,7 +27,6 @@ import {
 import { applyLinkFollowPolicyHtml } from '../utils/export';
 import {
   phrasesTropLongues, MOTS_MAX_PHRASE, MOTS_MAX_TITRE,
-  VERBES_INTERDITS, PARTICIPES, CLICHES, META,
   suroptimisationMotCle, MAX_H2_AVEC_MOT_CLE, elisionsOrphelines,
 } from '../utils/stylePatterns';
 import { DEFAULT_DEPTH } from '../constants/majDepth';
@@ -133,7 +132,15 @@ const MIN_LIENS_ENTRANTS = 5;
  * porte `cache_control` et doit rester identique OCTET POUR OCTET entre l'audit et
  * la refonte, sinon le cache de préfixe est invalidé à chaque appel.
  */
-const redactionConstraintsBlock = (targetKeyword = '') => `## ═══ CONTRAINTES RÉDACTIONNELLES — NON NÉGOCIABLES ═══
+const SECTION_ELISIONS_FR = `### 4. Aucune élision orpheline
+Quand tu places une ancre imposée, **adapte les mots autour**. L'ancre est
+intouchable, la phrase qui l'accueille ne l'est pas : « face à l'ardoise » devient
+« face à la toiture en ardoise », jamais « face à l' toiture en ardoise ». Relevé
+deux fois sur un article réel — une apostrophe orpheline se voit à la lecture.
+
+`;
+
+const redactionConstraintsBlock = (targetKeyword = '', langue = LANGUE_DEFAUT) => `## ═══ CONTRAINTES RÉDACTIONNELLES — NON NÉGOCIABLES ═══
 
 ### 2. AUCUNE phrase de plus de ${MOTS_MAX_PHRASE} mots
 C'est un PLAFOND, pas une moyenne. Compte les mots de chaque phrase avant de
@@ -190,29 +197,22 @@ paragraphe — et **c'est tout**. Ailleurs, tu emploies des variantes.
   hésites entre répéter le mot-clé et écrire ce qu'un humain dirait, écris ce qu'un
   humain dirait.
 
-### 4. Aucune élision orpheline
-Quand tu places une ancre imposée, **adapte les mots autour**. L'ancre est
-intouchable, la phrase qui l'accueille ne l'est pas : « face à l'ardoise » devient
-« face à la toiture en ardoise », jamais « face à l' toiture en ardoise ». Relevé
-deux fois sur un article réel — une apostrophe orpheline se voit à la lecture.
-
-### 5. TOURNURES QUI SERONT COMPTÉES APRÈS — ne les écris pas
+${langueOuDefaut(langue).elisions ? SECTION_ELISIONS_FR : ''}### 5. TOURNURES QUI SERONT COMPTÉES APRÈS — ne les écris pas
 La relecture (phase 4) recense mécaniquement ce qui suit, et le rédacteur corrige
 à la main, un point à la fois. Sur un article réel : **35 points sur 4 règles**.
 Chaque occurrence évitée ici est une correction manuelle en moins.
 
 - **Verbes vagues INTERDITS** — remplace par un verbe précis et concret :
-  ${VERBES_INTERDITS.join(', ')}
+  ${langueOuDefaut(langue).verbesInterdits.join(', ')}
 - **Participe présent en tête de proposition** — conjugue le verbe (« qui permet »,
-  « il évite ») plutôt que : ${PARTICIPES.join(', ')}
-- **Adverbes en -ment** : aucun. Un mot plus précis, ou rien.
-- **Voix passive avec agent** (« est indexée par Google ») → sujet en action.
+  « il évite ») plutôt que : ${langueOuDefaut(langue).participes.join(', ')}
+${langueOuDefaut(langue).code === 'fr' ? '- **Adverbes en -ment** : aucun. Un mot plus précis, ou rien.\n' : ''}- **Voix passive avec agent** (« est indexée par Google ») → sujet en action.
 - **Tirets cadratins et demi-cadratins** (— –) : virgule, deux points, ou deux phrases.
 - **Titres de plus de ${MOTS_MAX_TITRE} mots** : raccourcis-les.
 - **Une seule parenthèse par paragraphe** au maximum.
-- **Clichés bannis** : ${CLICHES.map((c) => `« ${c} »`).join(', ')}
+- **Clichés bannis** : ${langueOuDefaut(langue).cliches.map((c) => `« ${c} »`).join(', ')}
 - **Méta-commentaires** — n'annonce ni l'article ni son plan :
-  ${META.map((m) => `« ${m} »`).join(', ')}
+  ${langueOuDefaut(langue).meta.map((m) => `« ${m} »`).join(', ')}
 
 ### 6. UNE FAQ, TOUJOURS — ${FAQ_MIN_QUESTIONS} à ${FAQ_MAX_QUESTIONS} questions en fin d'article
 \`article_html\` se termine par une FAQ. Ce n'est pas une option, ce n'est pas
@@ -1292,7 +1292,7 @@ ${summarizeAuditForRewrite(audit, auditSelection)}
 ## SOURCES WEB DISPONIBLES (pour les données récentes — ne cite jamais une source non listée ici)
 ${consigneSourcesNote}${formatSourcesForPrompt(sourcesRedaction)}
 
-${redactionConstraintsBlock(targetKeyword)}
+${redactionConstraintsBlock(targetKeyword, language)}
 
 Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
 
@@ -1699,7 +1699,7 @@ N'ajoute aucun AUTRE lien externe.`;
       }
       // ÉLISIONS ORPHELINES — signalées, jamais réparées : choisir entre « le » et
       // « la » demande le genre, et un code qui devine écrit « le toiture ».
-      const elisions = elisionsOrphelines(woven.html);
+      const elisions = elisionsOrphelines(woven.html, language);
       if (elisions.length) {
         onStep(`⚠️ ${elisions.length} élision(s) orpheline(s) — « ${elisions.slice(0, 2).join(' », « ')} ». À corriger à la main.`);
       }
