@@ -76,11 +76,13 @@ export const MISPLACED_LINK_SEL = [
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'summary', 'details',
   'figure', 'figcaption', 'code', 'pre', 'blockquote', TABLE_SEL,
 ].join(',');
+import { LANGUES } from './langues';
+
 
 // Titres des sections à emplacement imposé — MIROIR de diff.js (`FAQ_TITLE_RX` /
 // `TLDR_TITLE_RX`, privées à ce module) + le sommaire, qui n'est qu'une liste
 // d'ancres locales et n'accueille aucun lien de maillage.
-const ZONE_TITLE_RX = /faq|questions?\s+fr[ée]quentes|foire aux questions|r[ée]sum[ée] de l'article|tl\s*;?\s*dr|sommaire|table des mati[èe]res/i;
+const ZONE_TITLE_RX = new RegExp(LANGUES.fr.zoneTitreRx, 'i');
 
 /**
  * Éléments appartenant à une section INTERDITE (FAQ, TL;DR, sommaire).

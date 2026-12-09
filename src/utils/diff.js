@@ -8,6 +8,7 @@ import {
 // R4 — les images de l'article d'origine ne disparaissent pas (cf. imageCarry.js).
 // Module AUTONOME, comme linkZones : aucun cycle d'import possible.
 import { enforceImageCarryOver } from './imageCarry';
+import { LANGUES } from './langues';
 
 export const normalizeText = (str) =>
   str
@@ -649,8 +650,8 @@ export const wrapLooseTextIntoParagraphs = (el) => {
 };
 
 // Titres des sections « spéciales » à emplacement imposé
-const FAQ_TITLE_RX  = /faq|questions?\s+fr[ée]quentes|foire aux questions/i;
-const TLDR_TITLE_RX = /r[ée]sum[ée] de l'article|tl\s*;?\s*dr/i;
+const FAQ_TITLE_RX  = new RegExp(LANGUES.fr.faqTitreRx, 'i');
+const TLDR_TITLE_RX = new RegExp(LANGUES.fr.tldrTitreRx, 'i');
 
 /**
  * Un élément contient-il une VRAIE FAQ ? (accordéon <details> ou heading FAQ).

@@ -40,6 +40,7 @@
 // à cheval sur des balises et augmenterait mécaniquement le taux de rejet.
 
 import { escRx, filterSameSiteLinks } from './diff';
+import { LANGUES } from './langues';
 import { cleanLinkRows } from '../constants/majMode';
 import {
   NO_LINK_TAG_SEL, MISPLACED_LINK_SEL,
@@ -56,7 +57,7 @@ export const WRITTEN_MARK_TITLE =
   + 'n\'apparaissait nulle part dans le texte. À RELIRE et reformuler avant publication. '
   + 'Cette marque ne part pas dans WordPress ; le lien, lui, reste.';
 /** Amorce de la clause rédigée — formule éditoriale neutre, jamais tirée au hasard. */
-export const WRITTEN_CLAUSE_LEAD = 'À lire aussi : ';
+export const WRITTEN_CLAUSE_LEAD = LANGUES.fr.amorceRenvoi;
 
 /**
  * ENCART : la clause est son PROPRE BLOC, plus une queue de paragraphe.
@@ -597,8 +598,7 @@ export const briefLinkReportLine = ({
  * prose ordinaire et découperait des phrases qui n'ont rien d'un renvoi.
  * L'accent est optionnel — le modèle écrit parfois « A lire aussi ».
  */
-const RENVOI_LEAD_RX =
-  /(?:^|[.!?…]\s+|\s—\s|\s–\s)((?:À|A)\s+(?:lire|découvrir|voir)\s+(?:aussi|également)|(?:Lire|Voir)\s+(?:aussi|également))\b/giu;
+const RENVOI_LEAD_RX = new RegExp(LANGUES.fr.renvoiRx, 'giu');
 
 /** Le paragraphe est-il DÉJÀ un encart de renvoi ? (idempotence) */
 const estEncart = (p) => !!p && p.classList && p.classList.contains(WRITTEN_BLOCK_CLASS);

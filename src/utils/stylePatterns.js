@@ -127,35 +127,16 @@ const paragraphesDe = (html = '') => {
 // ── Les règles ────────────────────────────────────────────────────────────────
 // Chaque verbe interdit est décliné : le skill nomme l'infinitif, le texte porte
 // des formes conjuguées. On reste sur les formes courantes plutôt que sur une
-// conjugaison complète, qui produirait des faux positifs (« restaurant »…).
-export const VERBES_INTERDITS = [
-  'offrir', 'offre', 'offres', 'offrent', 'offrait', 'offraient', 'offert', 'offerte',
-  'devenir', 'devient', 'deviennent', 'devenu', 'devenue', 'devenait',
-  'résider', 'réside', 'résident', 'résidait',
-  "s'imposer", "s'impose", "s'imposent", "s'imposait",
-  'reposer', 'repose', 'reposent', 'reposait', 'reposaient',
-  'rester', 'reste', 'restent', 'restait', 'restaient',
-  'demeurer', 'demeure', 'demeurent', 'demeurait',
-  'constituer', 'constitue', 'constituent', 'constituait',
-];
+// conjugaison complète, qui produirait des faux positifs (« restaurant »…).import { LANGUES } from './langues';
 
-export const PARTICIPES = [
-  'offrant', 'évitant', 'constituant', 'permettant', 'garantissant', 'proposant',
-  'apportant', 'utilisant', 'disposant', 'assurant', 'facilitant', 'optimisant',
-  'générant', 'améliorant', 'nécessitant', 'représentant', 'bénéficiant',
-  'comportant', 'affichant', 'entraînant',
-];
 
-export const CLICHES = [
-  "à l'ère du numérique", 'il est crucial', 'plongeons dans', 'dans un monde où',
-  'plus que jamais', 'force est de constater', 'il convient de', 'en conclusion',
-  'à noter que', 'de nos jours', 'incontournable',
-];
+export const VERBES_INTERDITS = LANGUES.fr.verbesInterdits;
 
-export const META = [
-  'il est important de noter', 'cet article', 'dans cet article', 'nous allons voir',
-  'comme nous l\'avons vu', 'il faut savoir que', 'notons que',
-];
+export const PARTICIPES = LANGUES.fr.participes;
+
+export const CLICHES = LANGUES.fr.cliches;
+
+export const META = LANGUES.fr.meta;
 
 /**
  * Plafond de longueur d'une phrase. EXPORTÉ depuis le 2026-08-17 : le même nombre
@@ -242,21 +223,10 @@ const LIGNE_EXTRAIT = (texte, motif) => {
   return texte.slice(debut, fin).trim();
 };
 
-export const MOTS_SUSPENDUS = [
-  // Prépositions et locutions qui ne peuvent pas fermer une phrase.
-  'à', 'de', 'du', 'des', 'en', 'dans', 'sur', 'sous', 'par', 'pour', 'vers', 'chez',
-  'avec', 'sans', 'entre', 'depuis', 'pendant', 'selon', 'malgré', 'dès', 'jusqu',
-  // Articles et déterminants.
-  'le', 'la', 'les', 'un', 'une', 'ce', 'cet', 'cette', 'ces', 'son', 'sa', 'ses',
-  'leur', 'leurs', 'mon', 'ma', 'mes', 'notre', 'nos', 'votre', 'vos', 'au', 'aux',
-  // Conjonctions et relatifs.
-  'et', 'ou', 'mais', 'car', 'donc', 'ni', 'que', 'qui', 'dont', 'quand', 'comme',
-  // Auxiliaires laissés sans participe.
-  'est', 'sont', 'était', 'étaient', 'a', 'ont', 'avait', 'avaient', 'sera', 'seront',
-];
+export const MOTS_SUSPENDUS = LANGUES.fr.motsSuspendus;
 
 /** Abréviations qui portent légitimement un point sans terminer la phrase. */
-const ABREVIATIONS = ['etc', 'cf', 'ex', 'env', 'av', 'ap', 'M', 'Mme', 'Dr', 'no', 'nº', 'vs', 'p'];
+const ABREVIATIONS = LANGUES.fr.abreviations;
 
 export const phrasesCoupees = (html = '') => {
   const out = [];

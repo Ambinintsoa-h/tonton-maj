@@ -9,23 +9,14 @@
 //      le heading immédiatement précédent, quel que soit son texte, sert de titre
 
 import { diffClusterOf } from './blocks';
+import { LANGUES } from './langues';
 
 // Titres de FAQ acceptés. Les quatre premiers sont historiques ; les suivants
 // viennent d'articles réels où la FAQ n'était PAS normalisée faute de vocabulaire
 // (« Questions et réponses », « Vos questions les plus courantes »). La liste
 // reste FERMÉE : l'ouvrir à « questions » seul convertirait en accordéon une
 // section légitime du type « Questions à poser à votre artisan ».
-const FAQ_TITLE_RX = new RegExp([
-  'faq',
-  'foire aux questions',
-  'questions? fr[eé]quentes?',
-  'questions? courantes?',
-  'questions? (?:les )?plus (?:fr[eé]quentes?|courantes?|pos[eé]es?)',
-  'questions? (?:et|/) r[eé]ponses?',
-  'vos questions',
-  'questions? des lecteurs',
-  'on (?:vous )?r[eé]pond',
-].join('|'), 'i');
+const FAQ_TITLE_RX = new RegExp(LANGUES.fr.faqTitreLargeRx, 'i');
 
 const isFaqTitle = (text) => FAQ_TITLE_RX.test((text || '').toLowerCase().trim());
 
