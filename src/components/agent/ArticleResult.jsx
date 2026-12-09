@@ -462,6 +462,8 @@ export default function ArticleResult() {
   const [cocherDateMaj,        setCocherDateMaj]        = useState(true);   // l'étape que les rédacs faisaient à la main
   const [cocherValidationChef, setCocherValidationChef] = useState(false);  // affirmation publique : jamais cochée d'office
   const [chefChoisi,           setChefChoisi]           = useState(null);
+  // Relecture (phase 4) : options MAJ lues dès l'entrée en phase, sans clic sur Publier.
+  const [majOptionsRelecture, setMajOptionsRelecture] = useState(null);
   // Popup d'avertissement à la publication (PublishNoticeDialog) — remplace les
   // window.confirm() natifs de handlePublish. `resolve` est la fonction de la
   // Promise en attente : askConfirm() bloque le flux async de handlePublish
@@ -3981,6 +3983,82 @@ export default function ArticleResult() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showWP, wpFoundPost?.id]);
 
+  // Relecture : recherche MINIMALE — l'article est retrouvé par son URL, puis ses
+  // options MAJ sont lues. Ne touche ni au menu Publier, ni aux catégories.
+  useEffect(() => {
+    setMajOptionsRelecture(null);
+    if (phase !== PHASE_RELECTURE || !articleSite || !articleUrl) return undefined;
+    let annule = false;
+    findPostByUrl(articleSite, articleUrl)
+      .then((found) => {
+        if (annule || !found?.success || !found.post?.id) return null;
+        if ((found.post.postType || 'posts') !== 'posts') return null;
+        return getMajOptions(articleSite, found.post.id, 'posts');
+      })
+      .then((res) => {
+        if (annule || !res?.post) return;
+        const o = parseMajOptions(res.post, res.chefs);
+        setMajOptionsRelecture(o);
+        setChefChoisi((prev) => prev ?? (o.chefs[0]?.id ?? null));
+      })
+      .catch(() => {});
+    return () => { annule = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, articleSite?.id, articleUrl]);
+
+  // Bloc des deux cases MAJ : UNE seule mise en forme, affichée dans la relecture
+  // (automatiquement) ET dans le menu Publier. `o` = options lues pour l'article.
+  const renderOptionsMaj = (o) => (o && (o.supportsDateMaj || o.supportsValidation)) ? (
+    <div className="px-3 py-2 rounded-lg bg-gray-50 border border-gray-100 space-y-2">
+      {o.supportsDateMaj && (
+        <label className="flex items-start gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={cocherDateMaj}
+            onChange={e => setCocherDateMaj(e.target.checked)}
+            className="w-3.5 h-3.5 mt-0.5 rounded accent-indigo-600 shrink-0"
+          />
+          <span className="text-[11px] text-gray-700 leading-snug">
+            Changer la date de mise à jour pour aujourd’hui
+            {o.supportsMajPar && authUser?.email && (
+              <span className="block text-[10px] text-gray-400">MAJ créditée à {authUser.email}</span>
+            )}
+          </span>
+        </label>
+      )}
+      {o.supportsValidation && (
+        <div>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cocherValidationChef}
+              onChange={e => setCocherValidationChef(e.target.checked)}
+              className="w-3.5 h-3.5 mt-0.5 rounded accent-indigo-600 shrink-0"
+            />
+            <span className="text-[11px] text-gray-700 leading-snug">
+              Validé par le rédacteur en chef
+              {o.chefs.length === 1 ? ` (${o.chefs[0].name})` : ''}
+              <span className="block text-[10px] text-gray-400">
+                {o.reviewedBy
+                  ? `Actuellement : ${o.chefs.find(c => c.id === o.reviewedBy)?.name || `compte n°${o.reviewedBy}`} — décoché = inchangé`
+                  : 'Affiche « Relu, corrigé et validé par » sur l’article'}
+              </span>
+            </span>
+          </label>
+          {cocherValidationChef && o.chefs.length > 1 && (
+            <select
+              value={chefChoisi ?? ''}
+              onChange={e => setChefChoisi(Number(e.target.value))}
+              className="mt-1 ml-5 w-[calc(100%-1.25rem)] bg-white border border-gray-200 rounded-lg px-2 py-1 text-[11px]"
+            >
+              {o.chefs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          )}
+        </div>
+      )}
+    </div>
+  ) : null;
+
   // ── « Cet article a DÉJÀ été publié » ──────────────────────────────────────
   // Les deux actions du menu sont irréversibles — l'une met en ligne, l'autre
   // RETIRE l'article du site public — et rien ne disait qu'un collègue était
@@ -5163,56 +5241,7 @@ export default function ArticleResult() {
                                   Affichées SEULEMENT si le site porte les mu-plugins : ailleurs,
                                   rien ne change. Remplacent l'étape manuelle sur WordPress
                                   (case « Changer la date de mise à jour pour aujourd'hui »). */}
-                              {majOptions && (majOptions.supportsDateMaj || majOptions.supportsValidation) && (
-                                <div className="px-3 py-2 rounded-lg bg-gray-50 border border-gray-100 space-y-2">
-                                  {majOptions.supportsDateMaj && (
-                                    <label className="flex items-start gap-2 cursor-pointer">
-                                      <input
-                                        type="checkbox"
-                                        checked={cocherDateMaj}
-                                        onChange={e => setCocherDateMaj(e.target.checked)}
-                                        className="w-3.5 h-3.5 mt-0.5 rounded accent-indigo-600 shrink-0"
-                                      />
-                                      <span className="text-[11px] text-gray-700 leading-snug">
-                                        Changer la date de mise à jour pour aujourd’hui
-                                        {majOptions.supportsMajPar && authUser?.email && (
-                                          <span className="block text-[10px] text-gray-400">MAJ créditée à {authUser.email}</span>
-                                        )}
-                                      </span>
-                                    </label>
-                                  )}
-                                  {majOptions.supportsValidation && (
-                                    <div>
-                                      <label className="flex items-start gap-2 cursor-pointer">
-                                        <input
-                                          type="checkbox"
-                                          checked={cocherValidationChef}
-                                          onChange={e => setCocherValidationChef(e.target.checked)}
-                                          className="w-3.5 h-3.5 mt-0.5 rounded accent-indigo-600 shrink-0"
-                                        />
-                                        <span className="text-[11px] text-gray-700 leading-snug">
-                                          Validé par le rédacteur en chef
-                                          {majOptions.chefs.length === 1 ? ` (${majOptions.chefs[0].name})` : ''}
-                                          <span className="block text-[10px] text-gray-400">
-                                            {majOptions.reviewedBy
-                                              ? `Actuellement : ${majOptions.chefs.find(c => c.id === majOptions.reviewedBy)?.name || `compte n°${majOptions.reviewedBy}`} — décoché = inchangé`
-                                              : 'Affiche « Relu, corrigé et validé par » sur l’article'}
-                                          </span>
-                                        </span>
-                                      </label>
-                                      {cocherValidationChef && majOptions.chefs.length > 1 && (
-                                        <select
-                                          value={chefChoisi ?? ''}
-                                          onChange={e => setChefChoisi(Number(e.target.value))}
-                                          className="mt-1 ml-5 w-[calc(100%-1.25rem)] bg-white border border-gray-200 rounded-lg px-2 py-1 text-[11px]"
-                                        >
-                                          {majOptions.chefs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                                        </select>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
+                              {renderOptionsMaj(majOptions)}
 
                               {/* ── Choix 1 : Publier sur le site (en ligne) ── */}
                               <button
@@ -5336,6 +5365,9 @@ export default function ArticleResult() {
             ignores={styleIgnores}
             onIgnore={(cle) => setStyleIgnores((l) => [...l, cle])}
           />
+        )}
+        {phase === PHASE_RELECTURE && majOptionsRelecture && (
+          <div className="px-6 pt-4">{renderOptionsMaj(majOptionsRelecture)}</div>
         )}
         <div className="px-6 pt-4 space-y-4">
           {phase === PHASE_AUDIT && (
