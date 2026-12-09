@@ -1,3 +1,4 @@
+import { LANGUES } from './langues';
 /**
  * stylePatterns.js — détection des patterns d'écriture IA (PHASE 4).
  *
@@ -127,7 +128,7 @@ const paragraphesDe = (html = '') => {
 // ── Les règles ────────────────────────────────────────────────────────────────
 // Chaque verbe interdit est décliné : le skill nomme l'infinitif, le texte porte
 // des formes conjuguées. On reste sur les formes courantes plutôt que sur une
-// conjugaison complète, qui produirait des faux positifs (« restaurant »…).import { LANGUES } from './langues';
+// conjugaison complète, qui produirait des faux positifs (« restaurant »…).
 
 
 export const VERBES_INTERDITS = LANGUES.fr.verbesInterdits;

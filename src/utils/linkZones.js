@@ -1,3 +1,4 @@
+import { LANGUES } from './langues';
 // ── OÙ UN LIEN NE DOIT JAMAIS ÊTRE POSÉ — règle unique, partagée R1 / R2 ──────
 //
 // Deux mécanismes posent des liens dans le texte SANS aucun appel IA :
@@ -76,7 +77,6 @@ export const MISPLACED_LINK_SEL = [
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'summary', 'details',
   'figure', 'figcaption', 'code', 'pre', 'blockquote', TABLE_SEL,
 ].join(',');
-import { LANGUES } from './langues';
 
 
 // Titres des sections à emplacement imposé — MIROIR de diff.js (`FAQ_TITLE_RX` /
