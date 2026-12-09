@@ -1,4 +1,4 @@
-import { LANGUES } from './langues';
+import { LANGUES, LANGUE_DEFAUT, langueOuDefaut } from './langues';
 /**
  * stylePatterns.js — détection des patterns d'écriture IA (PHASE 4).
  *
@@ -226,10 +226,10 @@ const LIGNE_EXTRAIT = (texte, motif) => {
 
 export const MOTS_SUSPENDUS = LANGUES.fr.motsSuspendus;
 
-/** Abréviations qui portent légitimement un point sans terminer la phrase. */
-const ABREVIATIONS = LANGUES.fr.abreviations;
 
-export const phrasesCoupees = (html = '') => {
+export const phrasesCoupees = (html = '', langue = LANGUE_DEFAUT) => {
+  // Listes de fin suspendue et d'abréviations PROPRES à la langue du texte.
+  const L = langueOuDefaut(langue);
   const out = [];
   const vu = new Set();
   const ajoute = (motif, extrait, terme = '') => {
@@ -260,7 +260,7 @@ export const phrasesCoupees = (html = '') => {
     // On retire la ponctuation finale, jamais l'apostrophe : « jusqu' » est
     // précisément une fin suspendue, et la couper la rendrait invisible.
     const dernier = mots[mots.length - 1].replace(/[.!?…,;:»)\]]+$/u, '').toLowerCase();
-    if (dernier && MOTS_SUSPENDUS.includes(dernier.replace(/['’]$/u, ''))) {
+    if (dernier && L.motsSuspendus.includes(dernier.replace(/['’]$/u, ''))) {
       ajoute('suspendue', phrase, dernier);
     }
   });
@@ -270,7 +270,7 @@ export const phrasesCoupees = (html = '') => {
   // fusionnée : le découpage en phrases efface la jointure.
   (continu.match(/\p{L}{2,}[.!?]\s+\p{Ll}\p{L}+/gu) || []).forEach((m) => {
     const avant = m.split(/[.!?]/u)[0];
-    if (ABREVIATIONS.includes(avant)) return;
+    if (L.abreviations.includes(avant)) return;
     // Un nombre décimal ou une version (« 4.6 millions ») n'est pas une reprise.
     if (/\d/u.test(m)) return;
     ajoute('minuscule', LIGNE_EXTRAIT(continu, m), m.trim());
@@ -342,7 +342,9 @@ export const suroptimisationMotCle = (html = '', motCle = '') => {
  * devine écrira « le toiture » une fois sur deux — pire que le défaut. On le dit
  * au rédacteur, il tranche en deux secondes.
  */
-export const elisionsOrphelines = (html = '') => {
+export const elisionsOrphelines = (html = '', langue = LANGUE_DEFAUT) => {
+  // Élisions l' / d' : propres au français. Une autre langue n'en a aucune à vérifier.
+  if (!langueOuDefaut(langue).elisions) return [];
   const texte = texteDe(retireHorsProse(html));
   // Une apostrophe d'élision suivie d'une ESPACE puis d'une lettre : l'élision ne
   // colle plus à son mot, donc elle est fautive quoi qu'il arrive.
@@ -427,7 +429,12 @@ const exemplesDeTermes = (trouves) => {
  *
  * @returns {{ total:number, phrases:number, findings:Array }}
  */
-export const detectStylePatterns = (html = '') => {
+export const detectStylePatterns = (html = '', langue = LANGUE_DEFAUT) => {
+  const L = langueOuDefaut(langue);
+  // Voix passive : « est … par » en français, « is … by » en anglais.
+  const passiveRx = L.code === 'fr'
+    ? /\b(?:est|sont|était|étaient|a été|ont été|sera|seront)\s+\p{L}+(?:é|ée|és|ées|i|ie|is|ies|u|ue|us|ues)\s+par\b/iu
+    : /\b(?:is|are|was|were|be|been|being)\s+\p{L}+(?:ed|en)\s+by\b/iu;
   // Découpage PAR BLOCS : sans lui, un titre non ponctué se colle au paragraphe
   // suivant et l'extrait produit n'existe dans aucun bloc — donc « Passage
   // introuvable » au moment de l'accepter.
@@ -444,32 +451,32 @@ export const detectStylePatterns = (html = '') => {
   // Une phrase amputée n'est pas un défaut de style : c'est du texte illisible.
   // La ranger onzième aurait reproduit le travers que l'audit reproche aux
   // articles (la réponse attendue reléguée en 16e position sur 22).
-  const coupees = phrasesCoupees(html);
+  const coupees = phrasesCoupees(html, langue);
   ajoute('coupees', 'Phrases coupées ou amputées',
     'Un mot manque ou la ponctuation a fusionné : à relire mot à mot.',
     coupees.length, coupees);
 
   // 1. Verbes interdits
-  const verbes = chercheTermes(phrases, VERBES_INTERDITS);
+  const verbes = chercheTermes(phrases, L.verbesInterdits);
   ajoute('verbes', 'Verbes interdits', 'À remplacer par un verbe précis et concret.',
     verbes.size, exemplesDeTermes(verbes));
 
   // 2. Participe présent
-  const participes = chercheTermes(phrases, PARTICIPES);
+  const participes = chercheTermes(phrases, L.participes);
   ajoute('participes', 'Participe présent', 'Reformuler en verbe conjugué (« qui permet », « il évite »).',
     participes.size, exemplesDeTermes(participes));
 
   // 3. Voix passive — on exige l'agent introduit par « par », comme dans l'exemple
   //    du skill (« la page est indexée par Google »). Sans lui, la détection
   //    confondrait tout attribut (« le prix est élevé ») avec une passive.
-  const passives = phrases.filter(p =>
-    /\b(?:est|sont|était|étaient|a été|ont été|sera|seront)\s+\p{L}+(?:é|ée|és|ées|i|ie|is|ies|u|ue|us|ues)\s+par\b/iu.test(p));
+  const passives = phrases.filter(p => passiveRx.test(p));
   ajoute('passive', 'Voix passive', 'Mettre le sujet en action : « Google indexe la page ».',
     passives.length, passives.map(p => ({ extrait: p })));
 
   // 4. Adverbes en -ment
   const adverbes = new Map();
-  phrases.forEach((p) => {
+  // Règle GRAMMATICALE française (un adverbe n'est jamais après un déterminant) : hors français, rien à détecter.
+  if (L.code === 'fr') phrases.forEach((p) => {
     for (const m of p.matchAll(MOT_EN_MENT)) {
       if (!estAdverbeEnMent(p, m.index, m[0])) continue;
       const cle = m[0].toLowerCase();
@@ -507,12 +514,12 @@ export const detectStylePatterns = (html = '') => {
     cadratins.length, cadratins.map(p => ({ extrait: p })));
 
   // 7. Clichés
-  const cliches = chercheTermes(phrases, CLICHES);
+  const cliches = chercheTermes(phrases, L.cliches);
   ajoute('cliches', 'Clichés bannis', 'Formules vides à supprimer.',
     cliches.size, exemplesDeTermes(cliches));
 
   // 8. Méta-commentaires
-  const metas = chercheTermes(phrases, META);
+  const metas = chercheTermes(phrases, L.meta);
   ajoute('meta', 'Méta-commentaires', 'Ne pas présenter l\'article ni annoncer le plan.',
     metas.size, exemplesDeTermes(metas));
 

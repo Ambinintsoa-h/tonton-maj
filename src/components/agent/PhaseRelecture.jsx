@@ -113,6 +113,8 @@ export default function PhaseRelecture({
   // Mot-clé cible : sans lui, la mesure de suroptimisation ne veut rien dire —
   // elle n'est alors pas affichée plutôt que rendue à zéro (voir `mesures`).
   targetKeyword = '',
+  // Langue de l'article (choisie à chaque MAJ) : pilote les listes de la phase 4.
+  langue = 'fr',
   // Occurrences écartées : CONTRÔLÉES par le parent (ArticleResult), pas un
   // état local — deux raisons. D'abord la persistance : un état local repartait
   // à `[]` à chaque remount (`key={relectureTick}`), donc à chaque « Accepter »
@@ -178,7 +180,7 @@ export default function PhaseRelecture({
   // Occurrences écartées par le rédacteur : « Ignorer » n'écrit rien dans
   // l'article, il retire simplement la ligne de la liste (état porté par le
   // parent, voir le commentaire sur la prop `ignores` ci-dessus).
-  const rapport = useMemo(() => detectStylePatterns(html), [html]);
+  const rapport = useMemo(() => detectStylePatterns(html, langue), [html, langue]);
 
   // ── LES TROIS MESURES, RECOMPTÉES SUR LE TEXTE COURANT ─────────────────────
   // Motif : les chiffres affichés en phase 2 décrivent le texte SORTI DE LA
@@ -195,7 +197,7 @@ export default function PhaseRelecture({
   const mesures = useMemo(() => {
     const longues = phrasesTropLongues(html);
     const suropt = suroptimisationMotCle(html, targetKeyword);
-    const elisions = elisionsOrphelines(html);
+    const elisions = elisionsOrphelines(html, langue);
     const out = [];
     if (longues.length) {
       out.push({

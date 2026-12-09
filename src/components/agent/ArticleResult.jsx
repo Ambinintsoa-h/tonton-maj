@@ -2093,6 +2093,7 @@ export default function ArticleResult() {
       try {
         ({ proposals, occurrences, tokenUsage } = await runStyleFixAgent({
           findings,
+          language: langueMaj,
           modelSelections: settings.modelSelections || null,
           modelPricing: settings.modelPricing || null,
           onStep: (t) => setStyleFixStep(t),
@@ -5362,6 +5363,7 @@ export default function ArticleResult() {
           <PhaseRelecture
             key={relectureTick}
             html={contentRef.current || agent.updatedContent || ''}
+            langue={langueMaj}
             // Mot-clé RÉSOLU, comme partout ailleurs : `agent.targetKeyword` seul
             // laisserait la mesure de suroptimisation muette sur toute review
             // rouverte depuis la file (le mot-clé y vit dans `cqItem`).
