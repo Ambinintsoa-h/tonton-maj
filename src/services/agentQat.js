@@ -55,6 +55,7 @@ import {
   getBrainSkills, buildKnowledgeBlock, stripHtml, scrapeSource,
   extractInternalLinks, fetchSiteUrls, checkLinksLive,
 } from './agent';
+import { LANGUE_DEFAUT, langueOuDefaut } from '../utils/langues';
 
 // Le skill impose 2 recherches web au maximum, pour maîtriser les coûts.
 const MAX_QAT_SEARCHES = 2;
@@ -412,6 +413,7 @@ const buildBriefBlock = ({
   targetKeyword = '', articleType = DEFAULT_ARTICLE_TYPE, seoPlugin = DEFAULT_SEO_PLUGIN,
   targetWords = DEFAULT_TARGET_WORDS, internalLinks = [], articleUrl = '',
   redaction = true,
+  language = LANGUE_DEFAUT,
 }) => {
   // `articleUrl` branche le filtre de domaine (règle 8) : une URL d'un AUTRE site
   // saisie par erreur dans le maillage n'est même pas proposée au modèle, car
@@ -444,7 +446,18 @@ RÉDIGEANT une clause d'appoint et en la marquant « à relire » pour le rédac
 Un texte de ton cru vaut mieux que cette rustine : c'est tout l'intérêt de les
 placer toi-même.`;
   }
-  return `## ═══ BRIEF DU RÉDACTEUR (prioritaire sur les valeurs par défaut des ressources) ═══
+  // Langue de rédaction : une consigne EXPLICITE, placée en tête du brief, qui
+  // prime sur les règles de rédaction françaises du skill. Le français ne reçoit
+  // rien : son comportement reste strictement celui d'avant.
+  const langue = langueOuDefaut(language);
+  const blocLangue = langue.code === 'fr' ? '' : `## ═══ LANGUE DE RÉDACTION : ${langue.libelle} ═══
+${langue.consigneRedaction}
+Cette consigne PRIME sur toutes les règles de rédaction en français qui suivent :
+titres, expressions et exemples sont en ${langue.libelle}. Les noms propres, les marques
+et les URL ne se traduisent pas.
+
+`;
+  return `${blocLangue}## ═══ BRIEF DU RÉDACTEUR (prioritaire sur les valeurs par défaut des ressources) ═══
 - Mot-clé cible : « ${targetKeyword} » — forme EXACTE obligatoire dans le titre SEO,
   le H1 et une fois dans le premier paragraphe. Ne le paraphrase JAMAIS à ces trois
   endroits : on ciblerait un autre terme. PARTOUT AILLEURS, varie (voir le bloc
@@ -1010,6 +1023,7 @@ export const runQatRewrite = async ({
   articleType = DEFAULT_ARTICLE_TYPE,
   seoPlugin = DEFAULT_SEO_PLUGIN,
   targetWords = DEFAULT_TARGET_WORDS,
+  language = LANGUE_DEFAUT,
   internalLinks = [],
   sources = [],
   // Cases cochées en phase 2. `null` = aucune sélection : l'audit part ENTIER,
@@ -1046,7 +1060,7 @@ export const runQatRewrite = async ({
   const instr = couperInstruction(instruction);
   if (instr.coupe) onStep(`⚠️ ${instr.avertissement}`);
   const resolved = resolveQatDepth(depth, audit);
-  const brief = buildBriefBlock({ targetKeyword, articleType, seoPlugin, targetWords, internalLinks, articleUrl });
+  const brief = buildBriefBlock({ targetKeyword, articleType, seoPlugin, targetWords, internalLinks, articleUrl, language });
 
   const depthBlock = resolved.depth === 'restructuration'
     ? `## ═══ AMPLEUR RETENUE : RESTRUCTURATION ═══

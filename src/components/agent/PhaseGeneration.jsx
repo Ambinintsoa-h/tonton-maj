@@ -30,6 +30,7 @@ import { MOTS_MAX_PHRASE, MAX_H2_AVEC_MOT_CLE } from '../../utils/stylePatterns'
 import { FAQ_MIN_QUESTIONS, FAQ_MAX_QUESTIONS } from '../../utils/faq';
 import InternalLinksField from './InternalLinksField';
 import AuditChecklist from './AuditChecklist';
+import { LANGUES } from '../../utils/langues';
 
 const LIBELLE_DECISION = {
   maj_ciblee:      'MAJ ciblée',
@@ -42,6 +43,9 @@ export default function PhaseGeneration({
   scope,
   onScopeChange,
   onGenerate,
+  // Langue de rédaction de cette mise à jour (choisie à chaque MAJ).
+  langue = 'fr',
+  onLangueChange,
   generating = false,
   step = '',
   progress = 0,
@@ -424,6 +428,20 @@ export default function PhaseGeneration({
           </div>
         )}
       </div>
+
+      {/* Langue de rédaction de CETTE mise à jour — choisie à chaque MAJ. */}
+      {!generating && onLangueChange && (
+        <div className="flex items-center gap-2 text-xs text-gray-600">
+          <span className="font-semibold">Langue de la mise à jour :</span>
+          <select
+            value={langue}
+            onChange={(e) => onLangueChange(e.target.value)}
+            className="border border-gray-200 rounded-lg px-2 py-1 bg-white"
+          >
+            {Object.values(LANGUES).map((l) => <option key={l.code} value={l.code}>{l.libelle}</option>)}
+          </select>
+        </div>
+      )}
 
       {/* Lancement */}
       {!generating && (

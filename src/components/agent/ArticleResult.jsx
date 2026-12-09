@@ -82,6 +82,7 @@ import { fmtDate } from '../../utils/batchDisplay';
 import { useNavigate } from 'react-router-dom';
 
 import QatAuditPanel from './QatAuditPanel';
+import { LANGUE_DEFAUT, LANGUES } from '../../utils/langues';
 
 /**
  * Hauteur de la barre du haut (celle de « Vider le cache »), MESURÉE dans le
@@ -462,6 +463,8 @@ export default function ArticleResult() {
   const [cocherDateMaj,        setCocherDateMaj]        = useState(true);   // l'étape que les rédacs faisaient à la main
   const [cocherValidationChef, setCocherValidationChef] = useState(false);  // affirmation publique : jamais cochée d'office
   const [chefChoisi,           setChefChoisi]           = useState(null);
+  // Langue de rédaction de CETTE mise à jour (FR, EN US, EN GB…) — choisie à chaque MAJ.
+  const [langueMaj, setLangueMaj] = useState(LANGUE_DEFAUT);
   // Relecture (phase 4) : options MAJ lues dès l'entrée en phase, sans clic sur Publier.
   const [majOptionsRelecture, setMajOptionsRelecture] = useState(null);
   // Popup d'avertissement à la publication (PublishNoticeDialog) — remplace les
@@ -2465,7 +2468,7 @@ export default function ArticleResult() {
         // publication et une reouverture apres F5 doivent voir la MEME selection
         // que la generation, sinon l'avertissement factuel porterait sur un audit
         // qui n'est pas celui qui est parti.
-        qatBrief: { ...brief, internalLinks: maillage, auditSelection },
+        qatBrief: { ...brief, internalLinks: maillage, auditSelection, language: langueMaj },
         // Rangé sur l'ARTICLE, pas dans le brief : le brief n'est persisté qu'au
         // « Terminer », l'autosave passe toutes les quelques secondes.
         affiliation,
@@ -2507,6 +2510,7 @@ export default function ArticleResult() {
         seoPlugin:      brief.seoPlugin,
         targetWords:    brief.targetWords,
         internalLinks:  maillage,
+        language:       langueMaj,
         // Les cases de la phase 2 filtrent l'audit AVANT son envoi. Sans ce
         // parametre, decocher n'aurait aucun effet reel : `summarizeAuditForRewrite`
         // envoyait les dix champs entiers par le canal du JSON.
@@ -4006,6 +4010,13 @@ export default function ArticleResult() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, articleSite?.id, articleUrl]);
 
+  // Langue relue depuis le brouillon à chaque article ouvert (un F5 ne la perd pas).
+  useEffect(() => {
+    const brief = currentArticle?.qatBrief || cqItem?.majResult?.qatBrief || {};
+    setLangueMaj(brief.language && LANGUES[brief.language] ? brief.language : LANGUE_DEFAUT);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.currentArticleId]);
+
   // Bloc des deux cases MAJ : UNE seule mise en forme, affichée dans la relecture
   // (automatiquement) ET dans le menu Publier. `o` = options lues pour l'article.
   const renderOptionsMaj = (o) => (o && (o.supportsDateMaj || o.supportsValidation)) ? (
@@ -5397,6 +5408,8 @@ export default function ArticleResult() {
               scope={agent.majScope || scopeProposedByAudit(auditJson)}
               onScopeChange={(sc) => dispatch(setMajScope(sc))}
               onGenerate={handleGenerate}
+              langue={langueMaj}
+              onLangueChange={(l) => setLangueMaj(l)}
               generating={generating}
               step={genStep}
               progress={genProgress}
