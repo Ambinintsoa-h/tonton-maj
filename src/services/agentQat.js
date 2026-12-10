@@ -409,7 +409,7 @@ const buildSkillMethodBlock = (brainSkills, { resources = true } = {}) => {
  * d'article. L'audit reçoit donc la LISTE (il en a besoin pour recommander un
  * plan qui fasse une place aux ancres), sans les consignes d'exécution.
  */
-const buildBriefBlock = ({
+export const buildBriefBlock = ({
   targetKeyword = '', articleType = DEFAULT_ARTICLE_TYPE, seoPlugin = DEFAULT_SEO_PLUGIN,
   targetWords = DEFAULT_TARGET_WORDS, internalLinks = [], articleUrl = '',
   redaction = true,
@@ -457,13 +457,20 @@ titres, expressions et exemples sont en ${langue.libelle}. Les noms propres, les
 et les URL ne se traduisent pas.
 Sont AUSSI rédigés en ${langue.libelle} : titre SEO, méta-description, H1, titres de section, FAQ, TL;DR, et CHAQUE ancre de lien (balise a). Un titre SEO ou une méta-description laissés en français est une erreur de livraison, pas un détail.
 Les ancres fournies en français dans le brief ci-dessous sont des indications de SUJET : rédige l'ancre en ${langue.libelle}, avec le même href. L'URL ne change pas.
+PHRASES : aucune phrase de plus de 20 mots. C'est un PLAFOND, pas une moyenne. Si une phrase en atteint 20, coupe-la en deux AVANT de l'écrire.
 
 `;
-  return `${blocLangue}## ═══ BRIEF DU RÉDACTEUR (prioritaire sur les valeurs par défaut des ressources) ═══
-- Mot-clé cible : « ${targetKeyword} » — forme EXACTE obligatoire dans le titre SEO,
+  const regleMotCle = langue.code === 'fr'
+    ? `- Mot-clé cible : « ${targetKeyword} » — forme EXACTE obligatoire dans le titre SEO,
   le H1 et une fois dans le premier paragraphe. Ne le paraphrase JAMAIS à ces trois
   endroits : on ciblerait un autre terme. PARTOUT AILLEURS, varie (voir le bloc
-  « suroptimisation » plus bas).
+  « suroptimisation » plus bas).`
+    : `- Mot-clé cible : « ${targetKeyword} » — requête à placer dans le titre SEO, le H1 et le
+  premier paragraphe, sous une forme NATURELLE en ${langue.libelle} (ex. « Las Vegas weekend »
+  plutôt qu'une formule collée). Ne jamais le coller mot pour mot dans une phrase qui n'est
+  pas de l'anglais correct. PARTOUT AILLEURS, varie (voir le bloc « suroptimisation » plus bas).`;
+  return `${blocLangue}## ═══ BRIEF DU RÉDACTEUR (prioritaire sur les valeurs par défaut des ressources) ═══
+${regleMotCle}
 - Type d'article : ${ARTICLE_TYPES[articleType]?.label || articleType} — ${ARTICLE_TYPES[articleType]?.description || ''}
 - Plugin SEO du site : ${SEO_PLUGINS[seoPlugin]?.label || seoPlugin} (emploie sa terminologie exacte dans pre_pub_checklist)
 - Longueur cible : ${targetWords} mots
@@ -1915,6 +1922,9 @@ N'ajoute aucun AUTRE lien externe.`;
 
   return {
     article: {
+      // Langue dans laquelle ce texte a été rédigé : l'interface n'en reprend les
+      // métas du skill que si elles sont dans la même langue (sinon, nouvel appel).
+      langue:          langueOuDefaut(language).code,
       titreSeo:        String(article.titre_seo || '').trim(),
       metaDescription: String(article.meta_description || '').trim(),
       h1:              String(article.h1 || '').trim(),

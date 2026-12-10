@@ -2,7 +2,7 @@
 // resolveQatDepth porte l'arbitrage produit : l'audit propose l'ampleur, un
 // choix explicite du rédacteur prime toujours (item 11).
 /* eslint-env jest */
-import { parseJsonLoose, repairTruncatedJson, repairJsonStructure, resolveQatDepth } from './agentQat';
+import { parseJsonLoose, repairTruncatedJson, repairJsonStructure, resolveQatDepth, buildBriefBlock } from './agentQat';
 
 describe('parseJsonLoose', () => {
   test('JSON nu', () => {
@@ -156,5 +156,22 @@ describe('resolveQatDepth — l\'audit propose, le rédacteur tranche', () => {
     expect(resolveQatDepth('auto', null).depth).toBe('refonte');
     expect(resolveQatDepth('auto', {}).depth).toBe('refonte');
     expect(resolveQatDepth(undefined, null).depth).toBe('refonte');
+  });
+});
+
+describe('buildBriefBlock — langue cible (anglais)', () => {
+  const base = { targetKeyword: 'Fernando Alonso Las Vegas Weekend', articleUrl: 'https://las-motorsport.com/x/' };
+
+  test('français : la forme EXACTE du mot-clé est exigée, et la règle des phrases EN n\'apparaît pas', () => {
+    const brief = buildBriefBlock({ ...base, language: 'fr' });
+    expect(brief).toContain('forme EXACTE obligatoire');
+    expect(brief).not.toContain('PHRASES : aucune phrase de plus de 20 mots');
+  });
+
+  test('anglais : mot-clé sous forme naturelle, pas de forme exacte forcée', () => {
+    const brief = buildBriefBlock({ ...base, language: 'en-US' });
+    expect(brief).toContain('forme NATURELLE');
+    expect(brief).not.toContain('forme EXACTE obligatoire');
+    expect(brief).toContain('PHRASES : aucune phrase de plus de 20 mots');
   });
 });
