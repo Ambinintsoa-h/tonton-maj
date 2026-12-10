@@ -32,6 +32,7 @@
 
 const axios = require('axios');
 const { runQatAudit, runQatRewrite } = require('../services/agentQat');
+const { LANGUE_DEFAUT } = require('../utils/langues');
 const { runReviewAgent, calcCost, aggregateCallsByPass } = require('../services/agent');
 const { runStyleFixAgent } = require('../services/agentStyle');
 const { detectStylePatterns } = require('../utils/stylePatterns');
@@ -180,6 +181,9 @@ const runArticlePipeline = async (input) => {
     // Choix de la ligne du lot (« maj » = selon l'audit | « ciblee » | « refonte »).
     // Voir le calcul de `scope` plus bas.
     majType = '',
+    // Langue de rédaction du LOT (`batches.data.language`). Absente = français,
+    // comportement inchangé.
+    language = LANGUE_DEFAUT,
     modelSelections = null, modelPricing = null,
     // Réglages "traitement en lot" (Paramètres -> settings.json batchTuning) --
     // undefined quand l'appelant ne les fournit pas (flux manuel /run-article-pipeline,
@@ -279,6 +283,7 @@ const runArticlePipeline = async (input) => {
     content: contentHtml,
     contentHtml,
     skills, knowledge, articleUrl, targetKeyword,
+    language,
     wpSites, existingWpData,
     modelPricing, modelSelections, maxEssaisIA,
     onStep,
@@ -364,6 +369,7 @@ const runArticlePipeline = async (input) => {
     audit: auditJson,
     skills, knowledge, articleUrl, targetKeyword,
     internalLinks, auditSelection, depth,
+    language,
     instruction: finalInstruction,
     consigneFilConducteur: !!consigne,
     modelPricing, modelSelections, maxEssaisIA,
@@ -400,7 +406,7 @@ const runArticlePipeline = async (input) => {
     // batch réellement généré rouvrait sur "Audit terminé, Génération à
     // faire", alors que le contenu réécrit était bien là.
     qatArticle: (({ html: _html, ...rest }) => rest)(genRes.article),
-    qatBrief: { targetKeyword, internalLinks, auditSelection },
+    qatBrief: { targetKeyword, internalLinks, auditSelection, language },
     majDepth: depth,
   })).data;
   articleId = saved?.id;

@@ -111,3 +111,17 @@ export const LANGUES = {
 
 /** Langue reconnue, ou la langue par défaut. */
 export const langueOuDefaut = (code) => LANGUES[code] || LANGUES[LANGUE_DEFAUT];
+
+/**
+ * Langue d'un LOT, lue dans `batches.data` (JSON, `string` ou objet selon le
+ * pilote MySQL). Absente ou inconnue : français. Un lot historique n'a jamais
+ * porté de langue et doit continuer à se comporter exactement comme avant.
+ */
+export const langueDuLot = (data) => {
+  try {
+    const o = typeof data === 'string' ? JSON.parse(data) : data;
+    return o && LANGUES[o.language] ? o.language : LANGUE_DEFAUT;
+  } catch {
+    return LANGUE_DEFAUT;
+  }
+};

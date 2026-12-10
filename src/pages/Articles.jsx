@@ -25,6 +25,7 @@ import { isArticleUrlDead, ARTICLE_INTROUVABLE_MESSAGE } from '../utils/articleL
 import { runQatAudit } from '../services/agentQat';
 import { aggregateCallsByPass } from '../services/agent';
 import QatBriefFields from '../components/agent/QatBriefFields';
+import { LANGUE_DEFAUT } from '../utils/langues';
 import { saveArticle, getArticle, initArticleSeoTracking, saveSeoSnapshot, saveSiteFonts } from '../services/firebase';
 import { loadDraftLocal, loadDraftRemote, clearDraft } from '../services/articleDraft';
 import tracker from '../services/activityTracker';
@@ -74,6 +75,9 @@ export default function Articles() {
   const [articleType, setArticleType]   = useState(DEFAULT_ARTICLE_TYPE);
   const [seoPlugin, setSeoPlugin]       = useState(DEFAULT_SEO_PLUGIN);
   const [targetWords, setTargetWords]   = useState(DEFAULT_TARGET_WORDS);
+  // Langue de rédaction, choisie AU LANCEMENT : pilote l'audit, la génération et
+  // les ancres du maillage (décision du 10/12/2026).
+  const [langue, setLangue]             = useState(LANGUE_DEFAUT);
   const [linkRows, setLinkRows]         = useState(
     () => Array.from({ length: INTERNAL_LINK_ROWS_INITIAL }, emptyLinkRow)
   );
@@ -490,6 +494,7 @@ export default function Articles() {
         articleType,
         seoPlugin,
         targetWords,
+        language:       langue,
         internalLinks:  cleanLinkRows(linkRows),
         wpSites,
         existingWpData: prefetchedWpData,
@@ -562,7 +567,7 @@ export default function Articles() {
           // Brief de lancement : sans lui, impossible de rejouer une MAJ QAT à
           // l'identique (le type d'article et le maillage ne vivaient que dans
           // l'état local de cette page et disparaissaient au démontage).
-          qatBrief: { articleType, seoPlugin, targetWords, internalLinks: cleanLinkRows(linkRows) },
+          qatBrief: { articleType, seoPlugin, targetWords, language: langue, internalLinks: cleanLinkRows(linkRows) },
         },
         createdAt: new Date().toISOString(),
         tokenUsage: result.tokenUsage || null,
@@ -819,6 +824,7 @@ export default function Articles() {
               <AnimatePresence>
                 {(
                   <QatBriefFields
+                    langue={langue} setLangue={setLangue}
                     articleType={articleType} setArticleType={setArticleType}
                     seoPlugin={seoPlugin} setSeoPlugin={setSeoPlugin}
                     targetWords={targetWords} setTargetWords={setTargetWords}

@@ -455,6 +455,8 @@ ${langue.consigneRedaction}
 Cette consigne PRIME sur toutes les règles de rédaction en français qui suivent :
 titres, expressions et exemples sont en ${langue.libelle}. Les noms propres, les marques
 et les URL ne se traduisent pas.
+Sont AUSSI rédigés en ${langue.libelle} : titre SEO, méta-description, H1, titres de section, FAQ, TL;DR, et CHAQUE ancre de lien (balise a). Un titre SEO ou une méta-description laissés en français est une erreur de livraison, pas un détail.
+Les ancres fournies en français dans le brief ci-dessous sont des indications de SUJET : rédige l'ancre en ${langue.libelle}, avec le même href. L'URL ne change pas.
 
 `;
   return `${blocLangue}## ═══ BRIEF DU RÉDACTEUR (prioritaire sur les valeurs par défaut des ressources) ═══
@@ -763,6 +765,7 @@ export const runQatAudit = async ({
   seoPlugin = DEFAULT_SEO_PLUGIN,
   targetWords = DEFAULT_TARGET_WORDS,
   internalLinks = [],
+  language = LANGUE_DEFAUT,
   wpSites = [],
   existingWpData = null,
   modelPricing = null,
@@ -868,7 +871,10 @@ illisible, 3 essais facturés, phase 2 sans ampleur ni score. Mesuré en product
 le 2026-08-17. Classe par valeur SEO décroissante et garde les ${MAX_LIENS_ENTRANTS}
 meilleures plutôt que d'en lister davantage moins bonnes.
 
-Produis maintenant le JSON d'audit complet, conforme au schéma du skill. Rien d'autre que le JSON.`;
+${langueOuDefaut(language).code === 'fr' ? '' : `## LANGUE DES ANCRES — ${langueOuDefaut(language).libelle}
+Le champ ancre de internal_linking.liens_entrants est rédigé en ${langueOuDefaut(language).libelle}, même si ton analyse reste en français : c'est le texte que lira le lecteur de l'article. L'URL ne change pas.
+
+`}Produis maintenant le JSON d'audit complet, conforme au schéma du skill. Rien d'autre que le JSON.`;
 
   onProgress(25);
   let audit = null;
@@ -1631,7 +1637,7 @@ N'ajoute aucun AUTRE lien externe.`;
         }
       }
 
-      const woven = weaveBriefLinks(dedupedHtml, groundedInternalLinks, articleUrl);
+      const woven = weaveBriefLinks(dedupedHtml, groundedInternalLinks, articleUrl, { langue: language });
 
       // ── R6 — les renvois écrits PAR LE MODÈLE deviennent des encarts ─────────
       // APRÈS R2, jamais avant : le tissage doit voir la prose du modèle telle
@@ -1641,7 +1647,7 @@ N'ajoute aucun AUTRE lien externe.`;
       // aussi LES … », sans deux-points et sans `data-lien-redige` nulle part dans
       // la page. C'est le modèle qui l'écrit, et corriger `writeClause` (18/08) ne
       // pouvait donc rien y faire — le renvoi restait collé en fin de phrase.
-      const renvois = promoteInlineRenvois(woven.html, articleUrl);
+      const renvois = promoteInlineRenvois(woven.html, articleUrl, language);
       if (renvois.promoted.length) {
         onStep(`🔗 ${renvois.promoted.length} renvoi(s) « À lire aussi » collé(s) en fin de phrase par l'IA — déplacé(s) dans leur propre encart.`);
       }

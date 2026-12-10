@@ -45,7 +45,6 @@ export default function PhaseGeneration({
   onGenerate,
   // Langue de rédaction de cette mise à jour (choisie à chaque MAJ).
   langue = 'fr',
-  onLangueChange,
   generating = false,
   step = '',
   progress = 0,
@@ -429,17 +428,11 @@ export default function PhaseGeneration({
         )}
       </div>
 
-      {/* Langue de rédaction de CETTE mise à jour — choisie à chaque MAJ. */}
-      {!generating && onLangueChange && (
+      {/* Langue de la mise à jour : choisie AU LANCEMENT, affichée seulement ici. */}
+      {!generating && (
         <div className="flex items-center gap-2 text-xs text-gray-600">
           <span className="font-semibold">Langue de la mise à jour :</span>
-          <select
-            value={langue}
-            onChange={(e) => onLangueChange(e.target.value)}
-            className="border border-gray-200 rounded-lg px-2 py-1 bg-white"
-          >
-            {Object.values(LANGUES).map((l) => <option key={l.code} value={l.code}>{l.libelle}</option>)}
-          </select>
+          <span>{LANGUES[langue]?.libelle || langue}</span>
         </div>
       )}
 
