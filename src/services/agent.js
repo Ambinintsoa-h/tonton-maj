@@ -6,6 +6,7 @@ import { filterSameSiteLinks } from '../utils/diff';
 import { applyStyleGuards, stripForbiddenDashes, stripForbiddenDashesText } from '../utils/textRules';
 import { applyLinkFollowPolicyToUpdates } from '../utils/export';
 import { encodeMediaUrl } from '../utils/mediaUrl';
+import { langueOuDefaut } from '../utils/langues';
 
 const LOCAL_PROXY    = '/api/claude';
 const WP_TOOL_PROXY  = '/api/wp-tool';
@@ -2366,14 +2367,61 @@ Réponds UNIQUEMENT avec le HTML réécrit (mêmes balises racines que l'entrée
   return stripForbiddenDashes(cleaned);
 };
 
+/** Coupe un texte à `max` caractères sans couper un mot (jamais au milieu). */
+const coupeAuMot = (texte, max) => {
+  const t = String(texte || '').trim();
+  if (t.length <= max) return t;
+  const morceau = t.slice(0, max + 1);
+  const dernierEspace = morceau.lastIndexOf(' ');
+  const coupe = dernierEspace > 0 ? morceau.slice(0, dernierEspace) : t.slice(0, max);
+  return coupe.replace(/[\s,;:–—-]+$/, '');
+};
+
+/**
+ * Métas dans une langue cible (anglais) : le français n'est PAS touché.
+ * Titre ≤ 60 caractères, description ≤ 155, coupées au mot près.
+ */
+const generateSeoMetaLangue = async (articleText, articleTitle, modelSelections, langue) => {
+  const cible = langueOuDefaut(langue);
+  try {
+    const { text } = await callClaude(null, {
+      model: selectModel('seo_meta', modelSelections),
+      max_tokens: 250,
+      system: `You write SEO meta tags for articles. Write every value in ${cible.libelle}. Reply ONLY with the requested JSON, with no text around it.`,
+      messages: [{
+        role: 'user',
+        content: `Article title: ${articleTitle || '(not provided)'}
+
+Content (excerpt):
+${articleText}
+
+Generate:
+- "seoTitle": SEO title, 50-60 characters, primary keyword near the start, written in ${cible.libelle}, natural phrasing (never the keyword pasted word for word inside an awkward sentence)
+- "seoDescription": meta description, 120-155 characters, inviting, with a call to action, written in ${cible.libelle}
+
+Reply ONLY: {"seoTitle":"...","seoDescription":"..."}`,
+      }],
+    });
+    const parsed = parseJsonResponse(text, {}, '[generateSeoMeta]');
+    return {
+      seoTitle:       coupeAuMot(parsed.seoTitle, 60),
+      seoDescription: coupeAuMot(parsed.seoDescription, 155),
+    };
+  } catch {
+    return { seoTitle: '', seoDescription: '' };
+  }
+};
+
 /**
  * Génère un meta title (≤60 chars) et une meta description (≤155 chars) optimisés SEO
  * à partir du HTML final de l'article. Utilise Haiku (rapide, économique).
+ * `langue` : code de langue cible ('fr' par défaut, strictement inchangé).
  * Retourne { seoTitle, seoDescription } — chaînes vides en cas d'échec.
  */
-export const generateSeoMeta = async (articleHtml = '', articleTitle = '', modelSelections = null) => {
-  const { fr } = getDateContext();
+export const generateSeoMeta = async (articleHtml = '', articleTitle = '', modelSelections = null, langue = 'fr') => {
   const articleText = stripHtml(articleHtml).substring(0, 3000);
+  if (langue && langue !== 'fr') return generateSeoMetaLangue(articleText, articleTitle, modelSelections, langue);
+  const { fr } = getDateContext();
 
   try {
     const { text } = await callClaude(null, {

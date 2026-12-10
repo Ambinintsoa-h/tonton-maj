@@ -678,9 +678,10 @@ export default function ArticleResult() {
     if (!agent.updatedContent) return;
     setSeoGenerating(true);
     const title = wpMcpData?.wpTitle || extractH1FromHtml(agent.originalContent) || '';
+    const langueSeo = qatArticle?.langue || langueMaj;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const { seoTitle: t, seoDescription: d } = await generateSeoMeta(agent.updatedContent, title, settings.modelSelections || null);
+        const { seoTitle: t, seoDescription: d } = await generateSeoMeta(agent.updatedContent, title, settings.modelSelections || null, langueSeo);
         if (t || d) {
           if (t) setSeoTitle(t);
           if (d) setSeoDescription(d);
@@ -693,7 +694,7 @@ export default function ArticleResult() {
     } finally {
       setSeoGenerating(false);
     }
-  }, [agent.updatedContent, agent.originalContent, wpMcpData?.wpTitle]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [agent.updatedContent, agent.originalContent, wpMcpData?.wpTitle, qatArticle?.langue, langueMaj]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mode QAT : le skill produit déjà le titre SEO, la méta-description et le H1
   // aux bonnes longueurs. On les reprend tels quels au lieu de relancer un appel
@@ -706,12 +707,15 @@ export default function ArticleResult() {
     // l'ARTICLE doivent compter autant que celles du brouillon privé.
     const m = metaValidee;
     if (m && (m.seoTitle || m.seoDescription)) { qatMetaRef.current = true; return; }
+    // Langue cible : les métas du skill sont en français. On ne les reprend PAS :
+    // l'auto-génération, dans la langue cible, prend le relais (cf. effet suivant).
+    if ((qatArticle.langue || langueMaj) !== 'fr') return;
     qatMetaRef.current = true;
     seoGeneratedRef.current = true;   // neutralise l'auto-génération du flux historique
     if (qatArticle.titreSeo)        setSeoTitle(qatArticle.titreSeo);
     if (qatArticle.metaDescription) setSeoDescription(qatArticle.metaDescription);
     if (qatArticle.h1 && !titleDirty) { setEditedTitle(qatArticle.h1); setTitleDirty(true); }
-  }, [qatArticle, metaValidee]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [qatArticle, metaValidee, langueMaj]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-génération SEO dès que la MAJ est prête (une seule fois par analyse)
   useEffect(() => {
