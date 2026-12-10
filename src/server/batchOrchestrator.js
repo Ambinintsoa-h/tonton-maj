@@ -29,6 +29,7 @@ const {
   DEFAULT_TIMEOUT_MS: DEFAULT_PIPELINE_TIMEOUT_MS,
 } = require('./spawnPipeline');
 const { describeHttpError } = require('./httpErrorDetail');
+const { langueDuLot } = require('../utils/langues');
 
 // Passé de 2 à 4 le 1er septembre 2026, puis de 4 à 8 le 24 septembre 2026,
 // puis REDESCENDU à 6 le 28 septembre 2026 (décision Andrianina à chaque
@@ -286,7 +287,8 @@ function createBatchOrchestrator(deps) {
       // un FIFO qui n'a jamais existé.
       const [rows] = await conn.query(
         `SELECT bi.id, bi.batch_id, bi.article_url, bi.target_keyword, bi.consigne,
-                bi.maj_type, bi.retry_count, bi.requeued_at, b.launched_by, b.launched_by_name
+                bi.maj_type, bi.retry_count, bi.requeued_at, b.launched_by, b.launched_by_name,
+                b.data AS batch_data
            FROM batch_items bi
            JOIN batches b ON b.id = bi.batch_id
           WHERE bi.status = 'en_attente'
@@ -496,6 +498,8 @@ function createBatchOrchestrator(deps) {
         // SELECT ci-dessus ne le ramenait même pas. Voir `pipeline.js` pour ce
         // qu'il pilote — seulement « refonte », pas « maj ».
         majType: item.maj_type || undefined,
+        // Langue du LOT (`batches.data`) : sans elle, un lot anglais partirait en français.
+        language: langueDuLot(item.batch_data),
         modelPricing,
         modelSelections,
         maxEssaisIA,

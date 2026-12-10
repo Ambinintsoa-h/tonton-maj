@@ -2399,6 +2399,7 @@ export default function ArticleResult() {
         articleType:    brief.articleType,
         seoPlugin:      brief.seoPlugin,
         targetWords:    brief.targetWords,
+        language:       langueMaj,
         internalLinks:  brief.internalLinks || [],
         wpSites,
         // Les donnees WordPress deja recuperees evitent un second appel MCP.
@@ -4250,7 +4251,7 @@ export default function ArticleResult() {
         ? saisies
         : (currentArticle?.qatBrief || cqItem?.majResult?.qatBrief || {}).internalLinks || [];
       if (briefLinks.length) {
-        const woven = weaveBriefLinks(finalHtml, briefLinks, articleUrl);
+        const woven = weaveBriefLinks(finalHtml, briefLinks, articleUrl, { langue: langueMaj });
         finalHtml = woven.html;
         filetR2Redigees = woven.written;
         filetR2Manquantes = woven.missing;
@@ -5411,7 +5412,6 @@ export default function ArticleResult() {
               onScopeChange={(sc) => dispatch(setMajScope(sc))}
               onGenerate={handleGenerate}
               langue={langueMaj}
-              onLangueChange={(l) => setLangueMaj(l)}
               generating={generating}
               step={genStep}
               progress={genProgress}

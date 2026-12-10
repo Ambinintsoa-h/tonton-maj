@@ -58,6 +58,8 @@ export const WRITTEN_MARK_TITLE =
   + 'Cette marque ne part pas dans WordPress ; le lien, lui, reste.';
 /** Amorce de la clause rédigée — formule éditoriale neutre, jamais tirée au hasard. */
 export const WRITTEN_CLAUSE_LEAD = LANGUES.fr.amorceRenvoi;
+/** Amorce d'une clause rédigée, dans la langue de l'article (FR par défaut). */
+export const clauseLead = (langue = 'fr') => (LANGUES[langue] || LANGUES.fr).amorceRenvoi;
 
 /**
  * ENCART : la clause est son PROPRE BLOC, plus une queue de paragraphe.
@@ -257,7 +259,7 @@ const clauseBlocksAfter = (p) => {
  * ajout, et le résultat cesserait d'être reproductible (le déterminisme est la
  * contrepartie de « le code rédige », règle 9).
  */
-const writeClause = (p, link) => {
+const writeClause = (p, link, lead = WRITTEN_CLAUSE_LEAD) => {
   const bloc = document.createElement('p');
   bloc.setAttribute('class', WRITTEN_BLOCK_CLASS);
 
@@ -270,7 +272,7 @@ const writeClause = (p, link) => {
 
   // Libellé en gras : mise en avant qui ne dépend d'AUCUNE feuille de style.
   const label = document.createElement('strong');
-  label.textContent = WRITTEN_CLAUSE_LEAD;
+  label.textContent = lead;
   span.appendChild(label);
 
   const a = document.createElement('a');
@@ -485,7 +487,7 @@ export const unwrapDeadInternalLinks = (html = '', deadHrefs = [], articleUrl = 
  *   selfLinks: Array<{anchor,url}>
  * }}
  */
-export const weaveBriefLinks = (html = '', links = [], articleUrl = '', { force = true } = {}) => {
+export const weaveBriefLinks = (html = '', links = [], articleUrl = '', { force = true, langue = 'fr' } = {}) => {
   const { placeable: kept, offDomain, unverifiable, selfLinks } = classifyBriefLinks(links, articleUrl);
   const empty = {
     html, total: kept.length, placed: [], written: [], missing: [],
@@ -510,7 +512,7 @@ export const weaveBriefLinks = (html = '', links = [], articleUrl = '', { force 
     // Aucun paragraphe éligible (article réduit à un tableau, à une FAQ…) : on ne
     // fabrique pas un bloc de toutes pièces, on le SIGNALE.
     if (!p) { missing.push({ ...entry, reason: 'aucun-emplacement' }); return; }
-    writeClause(p, link);
+    writeClause(p, link, clauseLead(langue));
     placed.push({ ...entry, source: 'redige' });
     written.push(entry);
   });
@@ -598,7 +600,13 @@ export const briefLinkReportLine = ({
  * prose ordinaire et découperait des phrases qui n'ont rien d'un renvoi.
  * L'accent est optionnel — le modèle écrit parfois « A lire aussi ».
  */
-const RENVOI_LEAD_RX = new RegExp(LANGUES.fr.renvoiRx, 'giu');
+// Une regex par langue, en cache. `lastIndex` est remis à zéro à chaque usage.
+const RENVOI_RX_PAR_CODE = {};
+const renvoiLeadRx = (langue = 'fr') => {
+  const l = LANGUES[langue] || LANGUES.fr;
+  if (!RENVOI_RX_PAR_CODE[l.code]) RENVOI_RX_PAR_CODE[l.code] = new RegExp(l.renvoiRx, 'giu');
+  return RENVOI_RX_PAR_CODE[l.code];
+};
 
 /** Le paragraphe est-il DÉJÀ un encart de renvoi ? (idempotence) */
 const estEncart = (p) => !!p && p.classList && p.classList.contains(WRITTEN_BLOCK_CLASS);
@@ -653,7 +661,7 @@ const offsetDe = (racine, el) => {
  *   EXTERNE et laissée en place — protection maximale, convention du projet.
  * @returns {{ html: string, promoted: Array<{anchor:string, url:string}> }}
  */
-export const promoteInlineRenvois = (html = '', articleUrl = '') => {
+export const promoteInlineRenvois = (html = '', articleUrl = '', langue = 'fr') => {
   if (!html || typeof document === 'undefined') return { html, promoted: [] };
   const root = document.createElement('div');
   root.innerHTML = html;
@@ -665,8 +673,9 @@ export const promoteInlineRenvois = (html = '', articleUrl = '') => {
     if (isBlocked(p, zones)) return;                   // FAQ, tableau, citation…
 
     const texte = p.textContent || '';
-    RENVOI_LEAD_RX.lastIndex = 0;
-    const m = RENVOI_LEAD_RX.exec(texte);
+    const rx = renvoiLeadRx(langue);
+    rx.lastIndex = 0;
+    const m = rx.exec(texte);
     if (!m) return;
 
     // La clause commence à l'amorce et court jusqu'à la fin du paragraphe : c'est
@@ -702,7 +711,7 @@ export const promoteInlineRenvois = (html = '', articleUrl = '') => {
     const bloc = document.createElement('p');
     bloc.setAttribute('class', WRITTEN_BLOCK_CLASS);
     const label = document.createElement('strong');
-    label.textContent = WRITTEN_CLAUSE_LEAD;
+    label.textContent = clauseLead(langue);
     bloc.appendChild(label);
 
     // On reprend le CONTENU de la clause en retirant sa seule amorce : le reste

@@ -3,7 +3,8 @@
 // formulaire inchangé (double flux temporaire — voir constants/majMode.js).
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { FileText, Plug, Ruler, AlertCircle, Loader2, ChevronDown, ChevronRight } from 'lucide-react';
+import { FileText, Plug, Ruler, AlertCircle, Loader2, ChevronDown, ChevronRight, Languages } from 'lucide-react';
+import { LANGUES, LANGUE_DEFAUT } from '../../utils/langues';
 import {
   ARTICLE_TYPES, SEO_PLUGINS, TARGET_WORDS_MIN, TARGET_WORDS_MAX,
 } from '../../constants/majMode';
@@ -29,6 +30,12 @@ const Segmented = ({ options, value, onChange }) => (
   </div>
 );
 
+// Options du sélecteur de langue, tirées du registre : ajouter une langue là-bas
+// suffit à la proposer ici.
+const OPTIONS_LANGUE = Object.fromEntries(
+  Object.values(LANGUES).map((l) => [l.code, { label: l.libelle }]),
+);
+
 const QatBriefFields = ({
   articleType, setArticleType,
   seoPlugin, setSeoPlugin,
@@ -42,6 +49,8 @@ const QatBriefFields = ({
   // de la même façon.
   skillsEnChargement = false,
   articleUrl = '',
+  langue = LANGUE_DEFAUT,
+  setLangue = () => {},
 }) => {
   // ── ÉCRAN DE LANCEMENT ALLÉGÉ (18 août 2026, demande d'Andrianina) ─────────
   // Ces quatre réglages sont MASQUÉS, pas supprimés : ils sont bien consommés par
@@ -80,6 +89,20 @@ const QatBriefFields = ({
           </span>
         </div>
       )}
+
+      {/* ── Langue de rédaction ────────────────────────────────────────────
+          Choisie AU LANCEMENT : elle pilote l'audit, la génération et les ancres
+          du maillage. Hors du volet replié, car c'est une décision de fond. */}
+      <div className="space-y-1.5">
+        <label className="flex items-center gap-1.5 text-sm font-medium text-gray-700">
+          <Languages size={13} className="text-gray-400" />
+          Langue de rédaction
+        </label>
+        <Segmented options={OPTIONS_LANGUE} value={langue} onChange={setLangue} />
+        <p className="text-[11px] text-gray-400">
+          Titre SEO, méta-description, titres, FAQ et ancres du maillage seront rédigés dans cette langue.
+        </p>
+      </div>
 
       <button
         type="button"

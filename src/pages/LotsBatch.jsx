@@ -13,6 +13,7 @@ import { listBatches, getBatch, createBatch } from '../services/batches';
 import { listStagedItems, launchStagedItems, ignoreStagedItem, syncGoogleSheetNow } from '../services/gsheetStaging';
 import { parseBatchSheetRows } from '../utils/batchSheetImport';
 import { fmtDate, fmtDuration, fmtCost, BATCH_STATUS_META, ITEM_STATUS_META } from '../utils/batchDisplay';
+import { LANGUES, LANGUE_DEFAUT, langueDuLot } from '../utils/langues';
 import Badge from '../components/common/Badge';
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -60,7 +61,7 @@ const MAJ_TYPES = [
   { value: 'refonte', label: 'Refonte' },
 ];
 
-const newRow = () => ({ id: uid(), articleUrl: '', targetKeyword: '', majType: 'maj', consigne: '' });
+const newRow = () => ({ id: uid(), articleUrl: '', targetKeyword: '', majType: 'maj', consigne: '', language: LANGUE_DEFAUT });
 
 // Meilleur effort, purement informatif (affichage) -- jamais bloquant si l'URL
 // est mal formée, le champ `site` de la table reste facultatif.
@@ -435,7 +436,7 @@ export default function LotsBatch() {
     if (!urls.length) return;
     setRows(rs => {
       const existing = rs.filter(r => r.articleUrl.trim());
-      const added = urls.map(url => ({ id: uid(), articleUrl: url, targetKeyword: '', majType: 'maj', consigne: commonConsigne }));
+      const added = urls.map(url => ({ id: uid(), articleUrl: url, targetKeyword: '', majType: 'maj', consigne: commonConsigne, language: LANGUE_DEFAUT }));
       return [...existing, ...added];
     });
     setBulkPaste('');
@@ -456,20 +457,32 @@ export default function LotsBatch() {
     setConfirmLaunch(false);
     setSubmitting(true);
     try {
-      const items = validRows.map(r => ({
-        site: guessSite(r.articleUrl) || undefined,
-        articleUrl: r.articleUrl.trim(),
-        targetKeyword: r.targetKeyword.trim(),
-        majType: r.majType,
-        consigne: r.consigne?.trim() || undefined,
-      }));
-      const { id } = await createBatch({ source: 'manual', items });
-      toast.success(`Lot lancé -- ${items.length} article(s) enregistré(s).`);
+      // Un lot ne porte qu'UNE langue (elle vit au niveau du lot, dans batches.data) :
+      // les lignes de langues différentes partent donc dans des lots distincts.
+      const parLangue = new Map();
+      validRows.forEach(r => {
+        const langue = r.language || LANGUE_DEFAUT;
+        if (!parLangue.has(langue)) parLangue.set(langue, []);
+        parLangue.get(langue).push({
+          site: guessSite(r.articleUrl) || undefined,
+          articleUrl: r.articleUrl.trim(),
+          targetKeyword: r.targetKeyword.trim(),
+          majType: r.majType,
+          consigne: r.consigne?.trim() || undefined,
+        });
+      });
+      const ids = [];
+      for (const [langue, items] of parLangue) {
+        const { id } = await createBatch({ source: 'manual', language: langue, items });
+        ids.push(id);
+      }
+      const suffixe = parLangue.size > 1 ? ` en ${parLangue.size} lots (une langue par lot)` : '';
+      toast.success(`Lot lancé -- ${validRows.length} article(s) enregistré(s)${suffixe}.`);
       setRows([newRow()]);
       setCommonConsigne('');
       await refreshBatches();
-      setExpandedId(id);
-      loadItems(id);
+      setExpandedId(ids[0]);
+      loadItems(ids[0]);
     } catch (e) {
       toast.error(`Échec du lancement : ${e.message}`);
     } finally {
@@ -486,6 +499,8 @@ export default function LotsBatch() {
     try {
       const { id } = await createBatch({
         source: 'manual',
+        // La relance reprend la langue du lot d'origine, pas le français par défaut.
+        language: langueDuLot(batches.find((b) => b.id === (item.batch_id || expandedId))?.data),
         items: [{
           site: item.site || undefined,
           articleUrl: item.articleUrl,
@@ -638,6 +653,14 @@ export default function LotsBatch() {
                 className="rounded-md border border-gray-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               >
                 {MAJ_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+              </select>
+              <select
+                value={r.language || LANGUE_DEFAUT}
+                onChange={e => updateRow(r.id, { language: e.target.value })}
+                title="Langue de rédaction de cet article : titre SEO, méta-description, titres, FAQ et ancres du maillage. Un lot ne porte qu'une langue : les lignes de langues différentes partent dans des lots distincts."
+                className="rounded-md border border-gray-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              >
+                {Object.values(LANGUES).map(l => <option key={l.code} value={l.code}>{l.libelle}</option>)}
               </select>
               <input
                 type="text"
@@ -837,6 +860,7 @@ export default function LotsBatch() {
                             <tr className="text-xs text-gray-400 border-b border-gray-100">
                               <th className="text-left font-medium py-1.5">Article</th>
                               <th className="text-left font-medium py-1.5">Mot-clé</th>
+                              <th className="text-left font-medium py-1.5">Langue</th>
                               <th className="text-left font-medium py-1.5">Type</th>
                               <th className="text-left font-medium py-1.5">Consigne</th>
                               <th className="text-left font-medium py-1.5">Durée</th>
@@ -854,6 +878,7 @@ export default function LotsBatch() {
                                   </a>
                                 </td>
                                 <td className="py-1.5 pr-2 text-gray-600">{it.targetKeyword || '—'}</td>
+                                <td className="py-1.5 pr-2 text-gray-600">{LANGUES[langueDuLot(b.data)]?.libelle || 'Français'}</td>
                                 <td className="py-1.5 pr-2">{MAJ_TYPES.find(t => t.value === it.majType)?.label || it.majType || '—'}</td>
                                 <td className="py-1.5 pr-2 max-w-xs truncate text-gray-500" title={it.consigne || ''}>{it.consigne || '—'}</td>
                                 <td className="py-1.5 pr-2 text-gray-500 whitespace-nowrap">
