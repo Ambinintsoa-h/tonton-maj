@@ -12,16 +12,25 @@ export const exportAsText = (content) => {
   return div.textContent || div.innerText || '';
 };
 
-// Retire la taille de police PARASITE (0.8125rem) issue de WordPress / copier-coller.
+// Retire les tailles de police PARASITES issues de WordPress / copier-coller / éditeur :
+//   • 0.8125rem (WordPress) ;
+//   • toute taille en rem (ex. <span style="font-size: 2rem"> posé sur une partie de mot
+//     d'un H2 — cas réel sur extreme-carpe.com, 11/12/2026, qui agrandit « ions de pêche »
+//     dans « sessions »). La barre d'outils de TONTON n'écrit que des px : une taille en
+//     rem n'est donc jamais volontaire ici.
 // Un texte sans font-size inline adopte la taille uniforme du thème (en ligne) et de
 // l'éditeur (TONTON) → plus de différences. On ne touche PAS aux tailles en px réglées
-// intentionnellement via la barre d'outils (font-size: 16px, 18px…).
+// intentionnellement via la barre d'outils (font-size: 16px, 18px…), ni aux em.
 export const stripParasiticFontSize = (root) => {
   if (!root) return;
   root.querySelectorAll('[style*="font-size"]').forEach((el) => {
-    if (el.style && el.style.fontSize === '0.8125rem') {
+    const taille = el.style?.fontSize || '';
+    if (taille === '0.8125rem' || /rem$/.test(taille)) {
       el.style.removeProperty('font-size');
       if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
+      // Span devenu vide d'attributs : on le déballe, le texte reste intact et
+      // un mot coupé en deux ne reste pas en deux nœuds (« sess » + « ions »).
+      if (el.tagName === 'SPAN' && el.attributes.length === 0) el.replaceWith(...el.childNodes);
     }
   });
 };
