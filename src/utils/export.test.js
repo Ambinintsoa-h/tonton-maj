@@ -1,6 +1,6 @@
 // Tests de l'export HTML de publication — anti-<br> parasites (wpautop)
 /* eslint-env jest */
-import { exportAsHtml } from './export';
+import { exportAsHtml, stripParasiticFontSize } from './export';
 
 describe('exportAsHtml — retours à la ligne inter-blocs (anti wpautop)', () => {
   it('supprime les \\n entre blocs (plus de <br> parasites au rendu WordPress)', () => {
@@ -111,5 +111,38 @@ describe('exportAsHtml — thème inline des accordéons FAQ', () => {
     const out = exportAsHtml(src);
     expect(out).toMatch(/<p[^>]*style="[^"]*padding:\s*0\.2em 1em/);
     expect(out).toMatch(/<ul[^>]*style="[^"]*padding:\s*0\.2em 1em 0\.8em/); // dernier bloc
+  });
+});
+
+describe('stripParasiticFontSize — tailles en rem parasites retirées, px volontaires gardées', () => {
+  const rendu = (html) => {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    stripParasiticFontSize(div);
+    return div;
+  };
+
+  it('retire le span 2rem posé sur une partie de mot dans un H2 (cas extreme-carpe)', () => {
+    const div = rendu('<h2>Confort et mobilité selon vos sess<span style="font-size: 2rem;">ions de pêche</span></h2>');
+    expect(div.querySelector('h2 span')).toBeNull();
+    expect(div.querySelector('h2').textContent).toBe('Confort et mobilité selon vos sessions de pêche');
+  });
+
+  it('retire aussi les autres tailles rem (1.75rem) et le 0.8125rem WordPress', () => {
+    const div = rendu('<p><span style="font-size: 1.75rem;">A</span><span style="font-size: 0.8125rem;">B</span></p>');
+    expect(div.querySelectorAll('[style*="font-size"]').length).toBe(0);
+  });
+
+  it('garde la couleur et la graisse d un span dont on retire seulement la taille', () => {
+    const div = rendu('<p><span style="color: rgb(31, 41, 55); font-size: 1.75rem; font-weight: 600;">Titre</span></p>');
+    const span = div.querySelector('span');
+    expect(span.style.fontSize).toBe('');
+    expect(span.style.fontWeight).toBe('600');
+    expect(span.style.color).not.toBe('');
+  });
+
+  it('ne touche PAS aux tailles px de la barre d outils ni aux em', () => {
+    const div = rendu('<p><span style="font-size: 18px;">X</span><span style="font-size: 1.05em;">Y</span></p>');
+    expect(div.querySelectorAll('[style*="font-size"]').length).toBe(2);
   });
 });
