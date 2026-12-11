@@ -57,14 +57,15 @@ export const parseMajOptions = (post, chefs) => {
  * - Case de validation décochée : on ne TOUCHE PAS à `_cs_reviewed_by`
  *   (une validation déjà posée sur le site est conservée).
  */
-export const buildMajMeta = ({ options, postId, wantDraft, cocherDate, cocherValidation, chefId, email }) => {
+export const buildMajMeta = ({ options, postId, wantDraft, cocherValidation, chefId, email }) => {
   if (!options || wantDraft || options.postId == null || String(options.postId) !== String(postId)) return {};
   const meta = {};
-  if (options.supportsDateMaj && cocherDate) {
-    meta[META_DATE_MAJ] = true;
-    const mail = (email || '').trim();
-    if (options.supportsMajPar && mail) meta[META_MAJ_PAR] = mail;
-  }
+  // Date de MAJ : TOUJOURS, à chaque publication Tonton (décision Andrianina, 11/12/2026).
+  // Plus de case à cocher : la date bouge à chaque MAJ, sans choix du rédacteur.
+  meta[META_DATE_MAJ] = true;
+  // Crédit au rédacteur : seulement sur les sites qui portent maj-par.php.
+  const mail = (email || '').trim();
+  if (options.supportsMajPar && mail) meta[META_MAJ_PAR] = mail;
   if (options.supportsValidation && cocherValidation) {
     const id = Number(chefId);
     if (options.chefs.some(c => c.id === id)) meta[META_VALIDE_PAR] = id;

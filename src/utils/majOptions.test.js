@@ -29,14 +29,15 @@ describe('parseMajOptions — ce que le site sait faire', () => {
 
 describe('buildMajMeta — ce qui part avec la publication', () => {
   const options = parseMajOptions(POST_SPAM, CHEFS);
-  const base = { options, postId: 25220, wantDraft: false, cocherDate: true, cocherValidation: false, chefId: 107, email: 'sahara@publithings.com' };
+  const base = { options, postId: 25220, wantDraft: false, cocherValidation: false, chefId: 107, email: 'sahara@publithings.com' };
 
-  it('case date cochée : date de MAJ + crédit au rédacteur', () => {
+  it('date de MAJ TOUJOURS envoyée + crédit au rédacteur (sans case à cocher)', () => {
     expect(buildMajMeta(base)).toEqual({ [META_DATE_MAJ]: true, [META_MAJ_PAR]: 'sahara@publithings.com' });
   });
 
-  it('case date décochée : ni date, ni crédit', () => {
-    expect(buildMajMeta({ ...base, cocherDate: false })).toEqual({});
+  it('site sans maj-par.php : la date part, mais jamais de crédit', () => {
+    const o = parseMajOptions({ id: 25220, type: 'post', status: 'publish', meta: { [META_DATE_MAJ]: false } }, []);
+    expect(buildMajMeta({ ...base, options: o })).toEqual({ [META_DATE_MAJ]: true });
   });
 
   it('validation cochée : le rédacteur en chef est posé', () => {
@@ -63,8 +64,12 @@ describe('buildMajMeta — ce qui part avec la publication', () => {
     expect(buildMajMeta({ ...base, email: '' })).toEqual({ [META_DATE_MAJ]: true });
   });
 
-  it('site sans les mu-plugins : rien, même cases cochées', () => {
+  it('options pas encore lues : rien (garde-fou, on ne sait pas quelle cible)', () => {
+    expect(buildMajMeta({ ...base, options: null })).toEqual({});
+  });
+
+  it('site sans aucun mu-plugin : la date part quand même (décision : tous les sites), sans validation ni crédit', () => {
     const o = parseMajOptions({ id: 25220, type: 'post', status: 'publish', meta: {} }, []);
-    expect(buildMajMeta({ ...base, options: o, cocherValidation: true })).toEqual({});
+    expect(buildMajMeta({ ...base, options: o, cocherValidation: true })).toEqual({ [META_DATE_MAJ]: true });
   });
 });
