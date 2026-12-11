@@ -2008,7 +2008,17 @@ setTimeout(() => {
 // MySQL uniquement : la table `seo_position_cache` n'existe pas côté Firestore,
 // et la prod est en MySQL depuis le 27/07/2026.
 const SEO_CACHE_TTL_MS      = 7 * 24 * 60 * 60 * 1000;
-const SEO_CACHE_PAR_PASSE   = 15;   // plafond par passe ; régime établi ≈ 8
+// Nombre de couples rafraîchis par passe, calculé pour que TOUT le parc passe au
+// moins une fois par TTL. Passes : une toutes les 6 h = 4 par jour ; on vise 24
+// passes par cycle (6 jours), soit une marge d'un jour sur le TTL de 7 jours.
+// L'ancien plafond fixe (15 par passe, soit 60 par jour) était inférieur au rythme
+// requis pour 676 couples (≈ 97 par jour) : une partie du parc restait « sans
+// historique » en permanence. Décision Andrianina, 11/12/2026 : Haloscan est à
+// volonté pour ce projet.
+const SEO_PASSES_PAR_CYCLE    = 24;
+const SEO_CACHE_PAR_PASSE_MIN = 15;
+const SEO_CACHE_PAR_PASSE = (nombreCouples) =>
+  Math.max(SEO_CACHE_PAR_PASSE_MIN, Math.ceil(nombreCouples / SEO_PASSES_PAR_CYCLE));
 const SEO_CACHE_MARGE_JOURS = 90;   // historique demandé AVANT la 1ʳᵉ MAJ
 
 const _coupleHash = (url, keyword) => sha256Hex(`${url}|${keyword}`);
@@ -2120,7 +2130,7 @@ const _seoDashboardRefresh = async () => {
     const aFaire = couples
       .filter((c) => (vuLe.get(c.hash) || 0) <= limite)
       .sort((a, b) => (vuLe.get(a.hash) || 0) - (vuLe.get(b.hash) || 0))
-      .slice(0, SEO_CACHE_PAR_PASSE);
+      .slice(0, SEO_CACHE_PAR_PASSE(couples.length));
     if (!aFaire.length) return;
 
     console.log(`[seo-dashboard] ${aFaire.length} couple(s) à rafraîchir (parc : ${couples.length})`);
