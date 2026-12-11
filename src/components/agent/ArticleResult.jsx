@@ -460,7 +460,6 @@ export default function ArticleResult() {
   // Lues dans le menu Publier dès que la cible WordPress est connue ; null = site
   // sans les mu-plugins (ou pas encore lu) → rien n'est affiché ni envoyé.
   const [majOptions,           setMajOptions]           = useState(null);
-  const [cocherDateMaj,        setCocherDateMaj]        = useState(true);   // l'étape que les rédacs faisaient à la main
   const [cocherValidationChef, setCocherValidationChef] = useState(false);  // affirmation publique : jamais cochée d'office
   const [chefChoisi,           setChefChoisi]           = useState(null);
   // Langue de rédaction de CETTE mise à jour (FR, EN US, EN GB…) — choisie à chaque MAJ.
@@ -3985,7 +3984,6 @@ export default function ArticleResult() {
       if (annule || !post) return;
       const o = parseMajOptions(post, chefs);
       setMajOptions(o);
-      setCocherDateMaj(true);
       setCocherValidationChef(false);
       setChefChoisi(o.chefs[0]?.id ?? null);
     });
@@ -4025,24 +4023,15 @@ export default function ArticleResult() {
 
   // Bloc des deux cases MAJ : UNE seule mise en forme, affichée dans la relecture
   // (automatiquement) ET dans le menu Publier. `o` = options lues pour l'article.
-  const renderOptionsMaj = (o) => (o && (o.supportsDateMaj || o.supportsValidation)) ? (
+  const renderOptionsMaj = (o) => (o) ? (
     <div className="px-3 py-2 rounded-lg bg-gray-50 border border-gray-100 space-y-2">
-      {o.supportsDateMaj && (
-        <label className="flex items-start gap-2 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={cocherDateMaj}
-            onChange={e => setCocherDateMaj(e.target.checked)}
-            className="w-3.5 h-3.5 mt-0.5 rounded accent-indigo-600 shrink-0"
-          />
-          <span className="text-[11px] text-gray-700 leading-snug">
-            Changer la date de mise à jour pour aujourd’hui
-            {o.supportsMajPar && authUser?.email && (
-              <span className="block text-[10px] text-gray-400">MAJ créditée à {authUser.email}</span>
-            )}
-          </span>
-        </label>
-      )}
+      {/* Date de MAJ : plus de case. Elle change à chaque publication Tonton (11/12/2026). */}
+      <p className="text-[11px] text-gray-700 leading-snug">
+        Date de mise à jour : changée pour aujourd’hui à chaque publication
+        {o.supportsMajPar && authUser?.email && (
+          <span className="block text-[10px] text-gray-400">MAJ créditée à {authUser.email}</span>
+        )}
+      </p>
       {o.supportsValidation && (
         <div>
           <label className="flex items-start gap-2 cursor-pointer">
@@ -4494,7 +4483,7 @@ export default function ArticleResult() {
       // validation par le rédacteur en chef. Vide sur les autres sites.
       const majMeta = buildMajMeta({
         options: majOptions, postId: postToUse.id, wantDraft,
-        cocherDate: cocherDateMaj, cocherValidation: cocherValidationChef,
+        cocherValidation: cocherValidationChef,
         chefId: chefChoisi, email: authUser?.email,
       });
       if (Object.keys(majMeta).length) postData.extraMeta = majMeta;
