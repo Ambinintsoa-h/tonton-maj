@@ -654,6 +654,35 @@ const offsetDe = (racine, el) => {
 };
 
 /**
+ * Retire l'amorce (« À lire aussi : ») du DÉBUT d'un fragment, même quand le
+ * modèle l'a enveloppée dans une balise de mise en forme (`<b>`, `<strong>`).
+ *
+ * Ancienne version : elle ne regardait que le PREMIER nœud, et seulement s'il
+ * était du texte brut. Une amorce dans `<b>`/`<strong>` restait donc dans
+ * l'encart, qui affichait « À lire aussi : À lire aussi : … » (constaté sur
+ * l'article Brico depot chevron, 14/12/2026). Ici on consomme le texte nœud par
+ * nœud, dans l'ordre du document, jusqu'à avoir retiré exactement l'amorce et
+ * son séparateur (`:` et espaces).
+ */
+const retirerAmorceDuFragment = (fragment, amorce) => {
+  const motif = new RegExp(`^\\s*${escRx(amorce)}\\s*:?\\s*`);
+  const correspondance = (fragment.textContent || '').match(motif);
+  if (!correspondance) return;
+  let aRetirer = correspondance[0].length;
+  const marcheur = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+  let noeud;
+  while (aRetirer > 0 && (noeud = marcheur.nextNode())) {
+    const valeur = noeud.nodeValue || '';
+    const k = Math.min(aRetirer, valeur.length);
+    noeud.nodeValue = valeur.slice(k);
+    aRetirer -= k;
+  }
+  // Une balise de mise en forme vidée de son texte ne doit pas rester (`<strong></strong>`).
+  Array.from(fragment.querySelectorAll('b, strong, em, i'))
+    .forEach((el) => { if (!el.textContent) el.remove(); });
+};
+
+/**
  * Promeut en encart les renvois inline écrits par le modèle.
  *
  * @param {string} html
@@ -717,13 +746,9 @@ export const promoteInlineRenvois = (html = '', articleUrl = '', langue = 'fr') 
     // On reprend le CONTENU de la clause en retirant sa seule amorce : le reste
     // (« les », « notre dossier sur »…) est de la prose du modèle, on la garde.
     const contenu = range.extractContents();
-    const jeter = m[1];
-    const premier = contenu.firstChild;
-    if (premier && premier.nodeType === 3 && premier.nodeValue.trimStart().startsWith(jeter)) {
-      // `WRITTEN_CLAUSE_LEAD` finit DÉJÀ par une espace : ne pas en rajouter,
-      // sinon le HTML publié porte « À lire aussi :  les » (double espace).
-      premier.nodeValue = premier.nodeValue.trimStart().slice(jeter.length).replace(/^\s*:?\s*/, '');
-    }
+    // `WRITTEN_CLAUSE_LEAD` finit DÉJÀ par une espace : ne pas en rajouter,
+    // sinon le HTML publié porte « À lire aussi :  les » (double espace).
+    retirerAmorceDuFragment(contenu, m[1]);
     bloc.appendChild(contenu);
     if (p.parentNode) p.parentNode.insertBefore(bloc, p.nextSibling);
 

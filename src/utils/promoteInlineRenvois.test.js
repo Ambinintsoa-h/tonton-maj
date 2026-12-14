@@ -118,6 +118,32 @@ describe('ce que R6 refuse de toucher', () => {
   });
 });
 
+describe('amorce enveloppée dans une balise de mise en forme : pas de doublon', () => {
+  // Constaté sur Brico depot chevron (14/12/2026) : l'encart affichait
+  // « À lire aussi : À lire aussi : … » parce que l'amorce du modèle, dans <b>
+  // ou <strong>, n'était pas retirée (seul le premier nœud texte l'était).
+  const HREF = 'https://inigeek.fr/categorie/prix/';
+  const ANCRE = 'prix du m3 de bois de charpente';
+  const cas = {
+    texte_brut: `<p>Le résultat dépasse toutes les prévisions. À lire aussi <a href="${HREF}">${ANCRE}</a>.</p>`,
+    amorce_en_b: `<p>Le résultat dépasse toutes les prévisions. <b>À lire aussi</b> : <a href="${HREF}">${ANCRE}</a>.</p>`,
+    amorce_en_strong: `<p>Le résultat dépasse toutes les prévisions. <strong>À lire aussi :</strong> <a href="${HREF}">${ANCRE}</a>.</p>`,
+  };
+  Object.entries(cas).forEach(([nom, html]) => {
+    it(`${nom} : une seule amorce, dans l'encart, texte de l'ancre intact`, () => {
+      const r = promoteInlineRenvois(html, URL_ART);
+      expect(r.promoted).toHaveLength(1);
+      const ps = Array.from(dom(r.html).querySelectorAll('p'));
+      const encart = ps.find((p) => p.classList.contains(WRITTEN_BLOCK_CLASS));
+      expect(encart.textContent).toBe(`À lire aussi : ${ANCRE}.`);
+      expect((encart.textContent.match(/À lire aussi/g) || [])).toHaveLength(1);
+      expect(encart.querySelector('a').textContent).toBe(ANCRE);
+      // La phrase du modèle ne garde ni l'amorce ni le lien.
+      expect(ps.find((p) => p !== encart).textContent).toBe('Le résultat dépasse toutes les prévisions.');
+    });
+  });
+});
+
 describe('l\'encart survit à la publication', () => {
   it('la classe part sur le site, le lien aussi, la marque jaune non', () => {
     const REEL = '<p>Le résultat dépasse toutes les prévisions. À lire aussi les '
