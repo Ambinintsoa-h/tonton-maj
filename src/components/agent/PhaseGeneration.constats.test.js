@@ -144,4 +144,22 @@ describe('ce qui ne doit PAS s\'afficher', () => {
     } });
     expect(screen.queryByText(/Refonte peu réécrite/)).not.toBeInTheDocument();
   });
+
+  // RÈGLE 14 — une phrase a été retirée par le code : le rédacteur doit le savoir.
+  it('signature d\'auteur inventée retirée : dite, avec le nom', () => {
+    avec({ constatSignature: { retirees: [{ nom: 'Julien Marchetti', phrase: 'Article rédigé avec la relecture technique de Julien Marchetti, expert certifié.' }], signalees: [] } });
+    expect(screen.getByText(/1 signature\(s\) d'auteur inventée\(s\) retirée\(s\) par le code \(« Julien Marchetti »\)/)).toBeInTheDocument();
+    expect(screen.getByText(/donnez le nom réel dans la consigne/)).toBeInTheDocument();
+  });
+
+  it('signature laissée en place (paragraphe à lien) : signalée, phrase citée', () => {
+    avec({ constatSignature: { retirees: [], signalees: [{ nom: 'Julien Meyrand', phrase: 'Article rédigé par Julien Meyrand, expert certifié RGE.' }] } });
+    expect(screen.getByText(/non retirée \(son paragraphe porte un lien\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Article rédigé par Julien Meyrand, expert certifié RGE\./)).toBeInTheDocument();
+  });
+
+  it('aucune signature : aucune ligne', () => {
+    avec({ constatSignature: null, phrasesLongues: [{ mots: 30 }] });
+    expect(screen.queryByText(/signature/i)).not.toBeInTheDocument();
+  });
 });

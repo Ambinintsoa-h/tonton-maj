@@ -186,6 +186,30 @@ export default function PhaseGeneration({
         + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}. À réécrire en relecture.`,
     });
   }
+  // SIGNATURES D'AUTEUR INVENTÉES. Le modèle en écrivait pour répondre à l'action
+  // « Ajouter un auteur expert identifiable » de l'audit : un nom, un titre, une
+  // certification — personne de réel. Le code les retire désormais à la génération
+  // (signatureAuteur.js) ; la ligne le DIT, avec le nom, pour que le rédacteur sache
+  // qu'une phrase a disparu et pourquoi. Une signature laissée en place (son
+  // paragraphe porte un lien, que le code ne touche jamais) est signalée à part.
+  const cs = qatArticle?.constatSignature;
+  if (cs?.retirees?.length) {
+    const noms = cs.retirees.map((x) => x.nom).filter(Boolean);
+    constats.push({
+      cle: 'signature', icone: '✂️',
+      texte: `${cs.retirees.length} signature(s) d'auteur inventée(s) retirée(s) par le code`
+        + `${noms.length ? ` (« ${noms.slice(0, 2).join(' », « ')} »)` : ''} : `
+        + 'personne de ce nom dans l\'article d\'origine ni dans les consignes. '
+        + 'Pour signer l\'article, donnez le nom réel dans la consigne.',
+    });
+  }
+  if (cs?.signalees?.length) {
+    constats.push({
+      cle: 'signature-signalee', icone: '⚠️',
+      texte: `Signature d'auteur absente de l'article d'origine, non retirée (son paragraphe porte un lien) : `
+        + `« ${String(cs.signalees[0].phrase || '').slice(0, 120)} ». À supprimer à la main si elle est inventée.`,
+    });
+  }
   // LA CONSIGNE EXCLUAIT LES AUTRES SAISONS ET DES PASSAGES EN PARLENT ENCORE après
   // la reprise. Même règle d'affichage : rien si c'est conforme. Les passages sont
   // cités pour que le rédacteur les retrouve (Ctrl+F) sans relire tout l'article.

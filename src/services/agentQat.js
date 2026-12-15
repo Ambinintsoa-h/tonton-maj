@@ -21,6 +21,7 @@ import { listArticleImages, carryOverImages } from '../utils/imageCarry';
 import { carryOverBold, constatGras, plafonnerGras, GRAS_MIN_PAR_H2, GRAS_MAX_MOTS } from '../utils/boldCarry';
 import { runBoldPass } from './agentBold';
 import { detecterCibles, mesurerCibles, repriseConsigne, consigneRefonte, MAX_RELANCES_CONSIGNE, CIBLE_CORPS } from '../utils/consigneCibles';
+import { consignePersonnes, retirerSignaturesInventees } from '../utils/signatureAuteur';
 import {
   detecterExclusionSaisons, verifierCitations, repriseExclusion, promptJugeExclusion, MAX_RELANCES_EXCLUSION,
 } from '../utils/consigneExclusion';
@@ -1356,7 +1357,7 @@ ${summarizeAuditForRewrite(audit, auditSelection)}
 ## SOURCES WEB DISPONIBLES (pour les données récentes — ne cite jamais une source non listée ici)
 ${consigneSourcesNote}${formatSourcesForPrompt(sourcesRedaction)}
 
-${redactionConstraintsBlock(targetKeyword, language)}${refonte ? consigneRefonte(ciblesNommees) : ''}
+${redactionConstraintsBlock(targetKeyword, language)}${refonte ? consigneRefonte(ciblesNommees) : ''}${consignePersonnes()}
 
 Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
 
@@ -1673,7 +1674,32 @@ N'ajoute aucun AUTRE lien externe.`;
       // Sanction ASYMÉTRIQUE : on ne rejette JAMAIS sur un lien interne. Un 4e
       // motif de rejet écraserait `currentUser` et ferait perdre la consigne de
       // reprise du verrou externe — R1 affaiblirait alors la règle 8.
-      const carried = carryOverInternalLinks(sourceHtml, check.html, articleUrl);
+      // ── AUCUNE PERSONNE INVENTÉE — les signatures fabriquées sont RETIRÉES ───
+      // Constat du 15/12/2026 : « Article rédigé avec la relecture technique de
+      // Julien Marchetti, expert certifié… » — une personne qui n'existe pas,
+      // écrite pour satisfaire l'action « Ajouter un auteur expert identifiable »
+      // de l'audit. 146 articles de l'historique en portaient une, sur 29 sites (règle 14).
+      // La consigne l'interdit désormais (`consignePersonnes`, fin du message) ;
+      // ce retrait est le filet, parce qu'une consigne n'est pas une garantie.
+      // AVANT R1 et R2 : aucun lien ne doit être tissé dans un paragraphe qui va
+      // disparaître. Un bloc qui porte DÉJÀ un lien n'est jamais modifié (règles
+      // 8 et 9) : la signature y est seulement signalée.
+      // Connu = l'article d'origine et ce que l'équipe a écrit (consigne, skills,
+      // base de connaissances) : un auteur réel déclaré quelque part reste.
+      // NON BLOQUANT, et jamais un rejet : même raison que R1.
+      const signatures = retirerSignaturesInventees(check.html, {
+        source: sourceHtml,
+        autres: [instr.texte, skills, knowledge],
+      });
+      if (signatures.retirees.length) {
+        const s0 = signatures.retirees[0];
+        onStep(`✂️ ${signatures.retirees.length} signature(s) d'auteur inventée(s) retirée(s) par le code`
+          + `${s0.nom ? ` (« ${s0.nom} »)` : ''} — personne de ce nom dans l'article d'origine ni dans les consignes.`);
+      }
+      if (signatures.signalees.length) {
+        onStep(`⚠️ ${signatures.signalees.length} signature(s) d'auteur absente(s) de l'article d'origine, dans un paragraphe qui porte un lien — non retirée(s), à supprimer en relecture.`);
+      }
+      const carried = carryOverInternalLinks(sourceHtml, signatures.html, articleUrl);
       if (carried.missing.length) {
         onStep(`⚠️ ${carried.missing.length} lien(s) interne(s) d'origine non repris (ancre disparue) — signalés, génération conservée.`);
       }
@@ -1992,6 +2018,15 @@ N'ajoute aucun AUTRE lien externe.`;
         // Contrôle « la consigne exclut d'autres saisons » (passages restants,
         // relance). null si la consigne n'exclut rien : jamais `undefined`.
         constatExclusion: exclusionSaisons ? JSON.parse(JSON.stringify(constatExclusion)) : null,
+        // Signatures d'auteur inventées : retirées par le code, ou signalées quand
+        // leur paragraphe porte un lien. null quand il n'y en avait aucune : jamais
+        // `undefined`, la persistance refuse les champs indéfinis.
+        constatSignature: (signatures.retirees.length || signatures.signalees.length)
+          ? {
+            retirees: signatures.retirees.map((x) => ({ nom: x.nom || null, phrase: String(x.phrase).slice(0, 240) })),
+            signalees: signatures.signalees.map((x) => ({ nom: x.nom || null, phrase: String(x.phrase).slice(0, 240) })),
+          }
+          : null,
         // RAPPORT DE LA PASSE DE GRAS, PERSISTÉ. Les messages `onStep` disparaissent
         // dès que la génération se termine — les étapes se replient et rien n'est
         // conservé. Impossible alors de savoir ce que la passe a proposé ni ce
@@ -2097,6 +2132,8 @@ N'ajoute aucun AUTRE lien externe.`;
       // Mesure « la consigne a-t-elle été suivie ? » (cibles, proximité avant/après).
       constatConsigne: sanitized.constatConsigne || null,
       constatExclusion: sanitized.constatExclusion || null,
+      // Signatures d'auteur inventées, retirées ou signalées (voir signatureAuteur.js).
+      constatSignature: sanitized.constatSignature || null,
       grasPasse:      sanitized.boldPass || null,
       ancresDeclareesIa: Array.isArray(article.ancres_placees) ? article.ancres_placees : [],
       notesRedaction:  String(article.notes_redaction || '').trim(),
