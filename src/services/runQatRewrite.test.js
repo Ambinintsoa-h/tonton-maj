@@ -774,7 +774,7 @@ describe('runQatRewrite — une refonte qui recopie l\'article est mesurée, pui
     expect(article.constatConsigne.avant.mesures.corps).toEqual({ phrases: 14, reprises: 14, part: 1 });
     expect(article.constatConsigne.apres.mesures.corps).toEqual({ phrases: 14, reprises: 0, part: 0 });
     expect(article.constatConsigne.apres.insuffisantes).toEqual([]);
-    expect(steps.join('\n')).toMatch(/Refonte : 14 phrase\(s\) du corps sur 14 reprises de l'original \(100 %\)/);
+    expect(steps.join('\n')).toMatch(/Refonte : 14 phrase\(s\) du corps sur 14 recopiées ou calquées sur l'original \(100 %\)/);
     expect(steps.join('\n')).toMatch(/Après reprise, la refonte réécrit bien le texte/);
   });
 
@@ -833,6 +833,73 @@ describe('runQatRewrite — une refonte qui recopie l\'article est mesurée, pui
   test('le constat persisté ne porte pas les phrases d\'origine', async () => {
     const { article } = await lancer([gen(SOURCE), gen(REECRIT)]);
     expect(JSON.stringify(article.constatConsigne)).not.toContain('Le chevron en épicéa');
+  });
+
+  // ── LE CALQUE PHRASE À PHRASE (15/12/2026) ──────────────────────────────────
+  // Premier lot relancé en production après le correctif : chaque phrase gardée,
+  // trois mots changés (« absorbe » → « encaisse »). L'ancien seuil n'y voyait
+  // que 13 % de phrases reprises et laissait passer ; le rédacteur, lui, n'a vu
+  // aucune refonte.
+  test('un CALQUE (chaque phrase gardée, trois mots changés) est rejeté et relancé', async () => {
+    const calquer = (ph) => ph.split(' ')
+      .map((mot, i) => (i === 2 ? 'vraiment' : i === 5 ? 'souvent' : i === 8 ? 'ainsi' : mot)).join(' ');
+    const { article } = await lancer([gen(corps(PHRASES.map(calquer))), gen(REECRIT)]);
+    expect(appelsGeneration()).toBe(2);
+    expect(promptDe(1)).toMatch(/LA REFONTE N'A PAS RÉÉCRIT L'ARTICLE/);
+    // La relance montre la paire : phrase d'origine, puis phrase calquée.
+    expect(promptDe(1)).toContain(`« ${PHRASES[0]} »\n      → « ${calquer(PHRASES[0])} »`);
+    expect(article.html).toContain('Pour une toiture couverte');
+    expect(article.constatConsigne.avant.mesures.corps.part).toBe(1);
+  });
+
+  // La même règle, dans le bloc d'ampleur du prompt système, a laissé la première
+  // génération à 72 % de phrases reprises ; en fin de message, à la relance, elle
+  // l'a fait tomber à 13 %. Elle est donc écrite en fin de message DÈS le 1er essai.
+  describe('la règle du contrôle est écrite à la fin du message, dès le premier essai', () => {
+    test('refonte : le bloc ferme le message, après les contraintes de rédaction', async () => {
+      await lancer([gen(REECRIT)]);
+      const message = promptDe(0);
+      const controle = message.indexOf('CONTRÔLE DE RÉÉCRITURE');
+      expect(controle).toBeGreaterThan(message.indexOf('AUCUNE phrase de plus de 20 mots'));
+      expect(controle).toBeGreaterThan(message.indexOf('CONCLUSIONS DE L\'AUDIT'));
+      expect(message.indexOf('Produis maintenant le JSON')).toBeGreaterThan(controle);
+      expect(message).toMatch(/partage la MOITIÉ de ses mots/);
+    });
+
+    test('refonte : l\'article d\'origine est présenté comme la source des faits, pas comme un texte à polir', async () => {
+      await lancer([gen(REECRIT)]);
+      expect(promptDe(0)).toMatch(/ARTICLE D'ORIGINE \(HTML — source des faits, des liens et des médias ; sa prose n'est pas à reprendre\)/);
+    });
+
+    test('refonte menée par une consigne : les passages nommés sont annoncés aussi', async () => {
+      await lancer([gen(REECRIT)], { consigneFilConducteur: true, instruction: 'Change l\'introduction et les H2' });
+      expect(promptDe(0)).toMatch(/demande de changer les titres H2, l'introduction/);
+    });
+
+    test('MAJ ciblée : ni bloc de contrôle, ni nouvel en-tête — son message ne change pas', async () => {
+      await lancer([gen(SOURCE)], { depth: 'ciblee' });
+      expect(promptDe(0)).not.toMatch(/CONTRÔLE DE RÉÉCRITURE/);
+      expect(promptDe(0)).toMatch(/ARTICLE D'ORIGINE \(HTML — à réécrire\)/);
+    });
+
+    test('le bloc d\'ampleur ne décrit plus le contrôle : « un ou deux mots près » avait été pris au mot', async () => {
+      await lancer([gen(REECRIT)]);
+      const systeme = callClaudeWithProgress.mock.calls[0][1].system.map((b) => b.text).join('\n');
+      expect(systeme).toMatch(/RÉÉCRIRE N'EST PAS RECOPIER/);
+      expect(systeme).not.toMatch(/un ou deux mots près/);
+      expect(promptDe(0)).not.toMatch(/un ou deux mots près/);
+    });
+
+    test('le socle système mis en cache ne bouge pas : la règle vit dans le message utilisateur', async () => {
+      await lancer([gen(REECRIT)]);
+      const socleRefonte = callClaudeWithProgress.mock.calls[0][1].system[0];
+      callClaudeWithProgress.mockClear();
+      await lancer([gen(SOURCE)], { depth: 'ciblee' });
+      const socleCiblee = callClaudeWithProgress.mock.calls[0][1].system[0];
+      expect(socleRefonte.cache_control).toBeTruthy();
+      expect(socleRefonte.text).toBe(socleCiblee.text);
+      expect(socleRefonte.text).not.toMatch(/CONTRÔLE DE RÉÉCRITURE/);
+    });
   });
 
   test('le prompt de REFONTE sépare ce qui se garde de ce qui se réécrit ; celui d\'une MAJ ciblée non', async () => {

@@ -1,7 +1,8 @@
 /* eslint-env jest */
 import {
   detecterCibles, mesurerCibles, proximite, repriseConsigne,
-  SEUIL_PROXIMITE_PARAGRAPHE, CIBLE_CORPS, SEUIL_PART_PHRASES_REPRISES,
+  SEUIL_PROXIMITE_PARAGRAPHE, CIBLE_CORPS, SEUIL_PART_PHRASES_REPRISES, SEUIL_PHRASE_REPRISE,
+  consigneRefonte,
 } from './consigneCibles';
 
 describe('detecterCibles — ce que la consigne demande de changer', () => {
@@ -248,7 +249,7 @@ describe('cible « corps » — une refonte qui recopie est mesurée', () => {
 
   test('un point décimal ne coupe pas la phrase (« NF DTU 31.1 »)', () => {
     const m = mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, [CIBLE_CORPS]);
-    expect(m.originaux.corps.join('\n')).not.toMatch(/31\.$/m);
+    expect(m.originaux.corps.map((e) => e.avant).join('\n')).not.toMatch(/31\.$/m);
     expect(m.mesures.corps.phrases).toBe(14);   // 14 phrases, pas 15
   });
 
@@ -273,6 +274,77 @@ describe('cible « corps » — une refonte qui recopie est mesurée', () => {
     expect(detecterCibles('Ajoute un paragraphe sur les aides')).not.toContain(CIBLE_CORPS);
   });
 
+  // ── LE CALQUE PHRASE À PHRASE (15/12/2026) ──────────────────────────────────
+  // Premier lot relancé après le correctif : la relance disait « ni telle quelle
+  // ni à un ou deux mots près », le modèle a changé TROIS mots par phrase. Le
+  // compteur (seuil 0,80) annonçait 13 % de phrases reprises ; 70 % restaient
+  // alignables une à une sur l'original, et le rédacteur n'a vu aucune refonte.
+  describe('le calque : la même phrase, quelques synonymes', () => {
+    // Trois mots changés sur une quinzaine : sous l'ancien seuil, au-dessus du nouveau.
+    const calquer = (ph) => ph.split(' ')
+      .map((mot, i) => (i === 2 ? 'vraiment' : i === 5 ? 'souvent' : i === 8 ? 'ainsi' : mot)).join(' ');
+    const CALQUE = article(PHRASES.map(calquer));
+
+    test('la paire relevée en production est bien un calque, pas une copie', () => {
+      const avant = 'La ferme absorbe les charges et les transmet aux murs porteurs.';
+      const apres = 'La ferme encaisse les charges puis les transmet aux murs porteurs.';
+      const p = proximite(avant, apres);
+      expect(p).toBeLessThan(0.8);                              // invisible à l'ancien seuil
+      expect(p).toBeGreaterThanOrEqual(SEUIL_PHRASE_REPRISE);   // compté par le nouveau
+    });
+
+    test('un article où chaque phrase garde sa structure est REJETÉ', () => {
+      const m = mesurerCibles(SOURCE_LONGUE, CALQUE, [CIBLE_CORPS]);
+      expect(m.mesures.corps).toEqual({ phrases: 14, reprises: 14, part: 1 });
+      expect(m.insuffisantes).toEqual([CIBLE_CORPS]);
+    });
+
+    test('la relance met la phrase d\'origine en regard de la phrase calquée', () => {
+      const r = repriseConsigne(mesurerCibles(SOURCE_LONGUE, CALQUE, [CIBLE_CORPS]));
+      expect(r).toContain(`« ${PHRASES[0]} »\n      → « ${calquer(PHRASES[0])} »`);
+      expect(r).toMatch(/recopiées ou\s+calquées sur l'article d'origine/);
+    });
+
+    test('une vraie réécriture reste acceptée par le seuil resserré', () => {
+      expect(mesurerCibles(SOURCE_LONGUE, REECRITE, [CIBLE_CORPS]).mesures.corps.reprises).toBe(0);
+    });
+  });
+
+  // Le modèle vise exactement le contrôle qu'on lui décrit : la règle écrite dans
+  // le prompt doit être celle que le code mesure, chiffres compris.
+  describe('consigneRefonte — la règle dite au modèle est celle de la mesure', () => {
+    test('elle énonce les deux seuils, et ils sont ceux du code', () => {
+      const c = consigneRefonte();
+      expect(c).toMatch(/CONTRÔLE DE RÉÉCRITURE/);
+      expect(c).toMatch(/partage la MOITIÉ de ses mots/);
+      expect(c).toMatch(/Au-delà d'un QUART de phrases recopiées/);
+      // Si un seuil change, ce texte doit changer avec lui.
+      expect(SEUIL_PHRASE_REPRISE).toBe(0.5);
+      expect(SEUIL_PART_PHRASES_REPRISES).toBe(0.25);
+    });
+
+    test('elle nomme le contournement constaté : garder la phrase en changeant trois mots', () => {
+      expect(consigneRefonte()).toMatch(/garder la phrase en changeant trois mots/);
+      expect(consigneRefonte()).not.toMatch(/un ou deux mots près/);
+    });
+
+    test('elle dit ce qui se reproduit à l\'identique, et rien d\'autre', () => {
+      expect(consigneRefonte()).toMatch(/les liens \(href et texte\s+d'ancre\), les médias, les propos rapportés entre guillemets/);
+    });
+
+    test('les passages nommés par la consigne sont annoncés, avec leurs seuils', () => {
+      const c = consigneRefonte(['titres', 'intro']);
+      expect(c).toMatch(/demande de changer les titres H2, l'introduction/);
+      expect(c).toMatch(/moins de 40 % de ses\s+mots/);
+      expect(c).toMatch(/6 titres H2 sur dix/);
+    });
+
+    test('sans passage nommé : rien n\'est annoncé à leur sujet', () => {
+      expect(consigneRefonte()).not.toMatch(/demande de changer/);
+      expect(consigneRefonte([CIBLE_CORPS])).not.toMatch(/demande de changer/);
+    });
+  });
+
   test('le score départage deux générations : la plus réécrite a le score le plus bas', () => {
     const moitie = article([...PHRASES.slice(0, 7), ...NEUVES.slice(7)]);
     expect(mesurerCibles(SOURCE_LONGUE, moitie, [CIBLE_CORPS]).score)
@@ -287,14 +359,14 @@ describe('cible « corps » — une refonte qui recopie est mesurée', () => {
       expect(r).toContain(PHRASES[0]);
       // Ce qui se garde est séparé de ce qui se réécrit : sans cette phrase,
       // « reproduis chaque lien à l'identique » se lit « reproduis sa phrase ».
-      expect(r).toMatch(/c'est la\s+phrase qui les porte qui est neuve/);
+      expect(r).toMatch(/La phrase qui porte un lien est neuve ; seule son ancre est gardée/);
       expect(r).not.toMatch(/LA CONSIGNE DE L'ÉQUIPE/);
     });
 
     test('les exemples sont bornés et pris dans tout l\'article, pas seulement au début', () => {
       const m = mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, [CIBLE_CORPS]);
       expect(m.originaux.corps.length).toBeLessThanOrEqual(8);
-      expect(m.originaux.corps).toContain(PHRASES[12]);   // une phrase de la DERNIÈRE section
+      expect(m.originaux.corps.map((e) => e.apres)).toContain(PHRASES[12]);   // une phrase de la DERNIÈRE section
     });
 
     test('consigne ET corps : les deux blocs, chacun sous son propre titre', () => {
