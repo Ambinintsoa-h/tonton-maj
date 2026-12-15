@@ -183,7 +183,23 @@ export default function PhaseGeneration({
       cle: 'refonte', icone: '♻️',
       texte: `Refonte peu réécrite : ${corps.reprises} phrase(s) sur ${corps.phrases} (${Math.round(corps.part * 100)} %) `
         + `sont recopiées ou calquées sur l'article d'origine`
-        + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}. À réécrire en relecture.`,
+        + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}`
+        + `${cc.reecriture ? ' et la passe de réécriture ciblée' : ''}. À réécrire en relecture.`,
+    });
+  }
+  // PASSE DE RÉÉCRITURE CIBLÉE (15/12/2026). Quand les reprises laissent le texte
+  // calqué — cas mesuré : article déjà refondu par Tonton —, une passe dédiée
+  // réécrit les seuls paragraphes fautifs. Le code a vérifié liens, chiffres et
+  // noms propres ; personne n'a relu le SENS. La ligne le dit, même quand tout
+  // s'est bien passé : ces paragraphes n'ont été vus que par le code.
+  const re = cc?.reecriture;
+  if (re?.appliques > 0) {
+    const pct = (m) => Math.round((m?.part || 0) * 100);
+    constats.push({
+      cle: 'reecriture', icone: '🔁',
+      texte: `Réécriture ciblée : ${re.appliques} paragraphe(s) encore calqué(s) sur l'article d'origine ont été `
+        + `réécrits par une passe dédiée — phrases calquées ${pct(re.avant)} % → ${pct(re.apres)} %. `
+        + 'Liens, chiffres et noms propres vérifiés par le code ; le sens est à relire.',
     });
   }
   // SIGNATURES D'AUTEUR INVENTÉES. Le modèle en écrivait pour répondre à l'action

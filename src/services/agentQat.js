@@ -22,6 +22,7 @@ import { carryOverBold, constatGras, plafonnerGras, GRAS_MIN_PAR_H2, GRAS_MAX_MO
 import { runBoldPass } from './agentBold';
 import { detecterCibles, mesurerCibles, repriseConsigne, consigneRefonte, MAX_RELANCES_CONSIGNE, CIBLE_CORPS } from '../utils/consigneCibles';
 import { consignePersonnes, retirerSignaturesInventees } from '../utils/signatureAuteur';
+import { runReecritureCiblee } from './agentReecriture';
 import {
   detecterExclusionSaisons, verifierCitations, repriseExclusion, promptJugeExclusion, MAX_RELANCES_EXCLUSION,
 } from '../utils/consigneExclusion';
@@ -1699,7 +1700,37 @@ N'ajoute aucun AUTRE lien externe.`;
       if (signatures.signalees.length) {
         onStep(`⚠️ ${signatures.signalees.length} signature(s) d'auteur absente(s) de l'article d'origine, dans un paragraphe qui porte un lien — non retirée(s), à supprimer en relecture.`);
       }
-      const carried = carryOverInternalLinks(sourceHtml, signatures.html, articleUrl);
+      // ── RÉÉCRITURE CIBLÉE — quand la refonte recalque encore l'original ──────
+      // Mesuré en production le 15/12/2026 : sur un article DÉJÀ refondu par
+      // Tonton, le modèle relit sa propre prose et la rend presque à l'identique.
+      // Deux reprises complètes ont laissé 66 % de phrases calquées sur l'article
+      // « fermette », et 25 à 47 % sur sept articles d'un lot de quinze. Relancer
+      // toute la génération lui redonne le même texte à relire.
+      // Même remède que le gras (règle 10) : une passe, une tâche. Le code choisit
+      // les paragraphes fautifs — par la mesure même du constat —, l'IA ne réécrit
+      // que ceux-là, le code vérifie chaque paragraphe rendu (liens remis à
+      // l'identique, chiffres et noms propres conservés, moins de phrases calquées
+      // qu'avant) puis le pose ou garde l'ancien. Voir `reecritureCiblee.js`.
+      // APRÈS le retrait des signatures (on ne réécrit pas un paragraphe qui
+      // part) et AVANT R1/R2 (le maillage se tisse dans la prose définitive).
+      // Refonte seulement : le texte d'une MAJ ciblée est censé rester.
+      // NON BLOQUANTE : tout échec rend le HTML tel qu'il est entré.
+      let reecrit = signatures.html;
+      if (refonte) {
+        const passe = await runReecritureCiblee({
+          sourceHtml, html: signatures.html, targetKeyword, modelSelections, onStep, onReplace,
+        });
+        passe.usages.forEach((u) => trackCall(u, 'refonte'));
+        if (passe.rapport) {
+          constatConsigne.reecriture = passe.rapport;
+          if (passe.rapport.appliques > 0) {
+            reecrit = passe.html;
+            // Le constat dit l'état FINAL du texte, passe comprise.
+            constatConsigne.apres = mesurerCibles(sourceHtml, reecrit, ciblesConsigne);
+          }
+        }
+      }
+      const carried = carryOverInternalLinks(sourceHtml, reecrit, articleUrl);
       if (carried.missing.length) {
         onStep(`⚠️ ${carried.missing.length} lien(s) interne(s) d'origine non repris (ancre disparue) — signalés, génération conservée.`);
       }
