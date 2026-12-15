@@ -112,6 +112,36 @@ describe('ce qui ne doit PAS s\'afficher', () => {
     expect(screen.queryByText(/demandait de changer/)).not.toBeInTheDocument();
   });
 
+  // LA CONSIGNE DEMANDAIT UNE SECTION DE PLUS (15/12/2026). Cas mesuré en
+  // production : « ajoutes un nouveau H2 » en MAJ ciblée, 8 titres avant, 8 après
+  // — et rien ne le disait au rédacteur.
+  it('une section demandée et toujours absente est DITE, avec les deux comptes', () => {
+    avec({ constatConsigne: {
+      cibles: ['ajout'], relance: true, relances: 2,
+      apres: { insuffisantes: ['ajout'], mesures: { ajout: { avant: 7, apres: 7 } } },
+    } });
+    expect(screen.getByText(/La consigne demandait d'ajouter une section H2 : l'article en compte 7 contre 7 à l'origine, malgré 2 reprise\(s\) automatique\(s\)\. À ajouter en relecture\./)).toBeInTheDocument();
+    // Jamais la phrase des passages « restés trop proches » : rien n'était à changer.
+    expect(screen.queryByText(/demandait de changer/)).not.toBeInTheDocument();
+  });
+
+  it('la section ajoutée (avec ou sans reprise) n\'affiche rien', () => {
+    avec({ constatConsigne: {
+      cibles: ['ajout'], relance: true, relances: 1,
+      apres: { insuffisantes: [], mesures: { ajout: { avant: 7, apres: 8 } } },
+    } });
+    expect(screen.queryByText(/demandait d'ajouter/)).not.toBeInTheDocument();
+  });
+
+  it('titres restés proches ET section absente : deux lignes, chacune pour son défaut', () => {
+    avec({ constatConsigne: {
+      cibles: ['titres', 'ajout'], relance: true, relances: 2,
+      apres: { insuffisantes: ['titres', 'ajout'], mesures: { titres: { eligibles: 7, changes: 2 }, ajout: { avant: 7, apres: 7 } } },
+    } });
+    expect(screen.getByText(/demandait de changer les titres H2 : resté/)).toBeInTheDocument();
+    expect(screen.getByText(/demandait d'ajouter une section H2/)).toBeInTheDocument();
+  });
+
   // UNE REFONTE QUI A RECOPIÉ L'ARTICLE (15/12/2026). Quatre articles de lot sont
   // arrivés en relecture étiquetés « refonte » avec jusqu'à 94 % de phrases
   // reprises de l'original ; le rédacteur l'a découvert en comparant avec le site.

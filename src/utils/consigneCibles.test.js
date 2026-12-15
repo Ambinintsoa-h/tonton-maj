@@ -2,7 +2,7 @@
 import {
   detecterCibles, mesurerCibles, proximite, repriseConsigne,
   SEUIL_PROXIMITE_PARAGRAPHE, CIBLE_CORPS, SEUIL_PART_PHRASES_REPRISES, SEUIL_PHRASE_REPRISE,
-  consigneRefonte,
+  consigneRefonte, rappelConsigne, CIBLE_AJOUT,
 } from './consigneCibles';
 
 describe('detecterCibles — ce que la consigne demande de changer', () => {
@@ -379,5 +379,203 @@ describe('cible « corps » — une refonte qui recopie est mesurée', () => {
     test('rien d\'insuffisant : aucun bloc', () => {
       expect(repriseConsigne(mesurerCibles(SOURCE_LONGUE, REECRITE, [CIBLE_CORPS]))).toBe('');
     });
+  });
+});
+
+// ── « AJOUTE UN NOUVEAU H2 » N'EST PAS « CHANGE LES H2 » (15/12/2026) ──────────
+// Mesuré en production (fosseseptique, MAJ ciblée, consigne « Enlèves les infos
+// obsolètes et ajoutes un nouveau H2 ») : le code a lu « change les titres H2 »,
+// a relancé la rédaction pour les réécrire — 7 titres sur 7 réécrits, 65 phrases
+// du corps sur 66 modifiées — et aucun H2 n'a été ajouté (8 avant, 8 après).
+describe('cible « ajout » — une section à ajouter n\'est pas un titre à changer', () => {
+  const REELLE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+
+  describe('détection', () => {
+    test('la consigne réelle : un ajout, et AUCUN titre à changer', () => {
+      expect(detecterCibles(REELLE)).toEqual([CIBLE_AJOUT]);
+    });
+
+    test('les formes courantes d\'un ajout de section', () => {
+      expect(detecterCibles('Ajoute une section sur les prix')).toEqual([CIBLE_AJOUT]);
+      expect(detecterCibles('Ajoute deux H2')).toEqual([CIBLE_AJOUT]);
+      expect(detecterCibles('Ajoute de nouvelles sections')).toEqual([CIBLE_AJOUT]);
+      expect(detecterCibles('Crée une nouvelle partie sur les aides')).toEqual([CIBLE_AJOUT]);
+      expect(detecterCibles('Insère un nouveau titre H2 sur la réglementation')).toEqual([CIBLE_AJOUT]);
+      expect(detecterCibles('rajoute d\'autres sections')).toEqual([CIBLE_AJOUT]);
+    });
+
+    test('l\'ajout court dans l\'énumération : « un tableau ET un nouveau H2 »', () => {
+      expect(detecterCibles('Ajoute un tableau et un nouveau H2')).toEqual([CIBLE_AJOUT]);
+      expect(detecterCibles('Ajoute un tableau, une FAQ, un nouveau H2')).toEqual([CIBLE_AJOUT]);
+    });
+
+    test('changer ET ajouter : les deux cibles, chacune pour ce qu\'elle est', () => {
+      expect(detecterCibles('Change les H2 et ajoute une section sur les prix'))
+        .toEqual(['titres', CIBLE_AJOUT]);
+      expect(detecterCibles('Ajoute un nouveau H2 et change l\'introduction'))
+        .toEqual(['intro', CIBLE_AJOUT]);
+      expect(detecterCibles('Garde les H2 et ajoute une section sur les aides'))
+        .toEqual([CIBLE_AJOUT]);
+    });
+
+    test('un ajout NIÉ n\'est pas demandé', () => {
+      expect(detecterCibles('N\'ajoute pas de section')).toEqual([]);
+      expect(detecterCibles('Ne crée pas de nouveau H2')).toEqual([]);
+    });
+
+    test('« dans les H2 » : les titres sont le LIEU, pas l\'objet — comportement d\'avant, inchangé', () => {
+      // Le motif d'ajout est étroit exprès : ici la consigne demande bien de toucher aux titres.
+      expect(detecterCibles('Ajoute le mot-clé dans les H2')).toEqual(['titres']);
+      expect(detecterCibles('Ajoute la source INSEE.')).toEqual([]);
+      expect(detecterCibles('Ajoute une section prix.')).toEqual([CIBLE_AJOUT]);
+    });
+
+    test('un changement après l\'ajout met fin à l\'énumération', () => {
+      expect(detecterCibles('Ajoute un tableau, change le chapô, les H2')).toEqual(['titres', 'chapo']);
+    });
+
+    test('les consignes sans ajout se lisent EXACTEMENT comme avant', () => {
+      expect(detecterCibles('Changes l\'introduction, les H2 et les paragraphes')).toEqual(['titres', 'intro']);
+      expect(detecterCibles('Change les H2 et le châpo et l\'introduction')).toEqual(['titres', 'chapo', 'intro']);
+      expect(detecterCibles('Nouveaux H2 stp')).toEqual(['titres']);
+      expect(detecterCibles('Garde les H2, change l\'introduction')).toEqual(['intro']);
+      expect(detecterCibles('Mets à jour les prix 2026 et ajoute la source INSEE.')).toEqual([]);
+    });
+  });
+
+  describe('mesure — l\'article compte-t-il un titre H2 de plus ?', () => {
+    test('même nombre de sections : l\'ajout manque', () => {
+      const m = mesurerCibles(SOURCE, SOURCE, [CIBLE_AJOUT]);
+      expect(m.mesures.ajout).toEqual({ avant: 4, apres: 4 });
+      expect(m.insuffisantes).toEqual([CIBLE_AJOUT]);
+      expect(m.score).toBe(1);
+    });
+
+    test('le cas mesuré : tous les titres RENOMMÉS, aucun ajouté — l\'ajout manque toujours', () => {
+      let i = 0;
+      const renomme = SOURCE.replace(/<h2>(?!FAQ)[^<]*<\/h2>/g, () => `<h2>Rubrique inédite numéro ${i += 1}</h2>`);
+      const m = mesurerCibles(SOURCE, renomme, [CIBLE_AJOUT]);
+      expect(m.mesures.ajout).toEqual({ avant: 4, apres: 4 });
+      expect(m.insuffisantes).toEqual([CIBLE_AJOUT]);
+    });
+
+    test('une section de plus : l\'ajout est là', () => {
+      const plus = SOURCE.replace('<h2>FAQ</h2>', '<h2>Les aides disponibles</h2><p>z</p><h2>FAQ</h2>');
+      const m = mesurerCibles(SOURCE, plus, [CIBLE_AJOUT]);
+      expect(m.mesures.ajout).toEqual({ avant: 4, apres: 5 });
+      expect(m.insuffisantes).toEqual([]);
+      expect(m.score).toBe(0);
+    });
+
+    test('une FAQ ou un résumé ajoutés ne sont PAS la section demandée', () => {
+      const sansFaq = SOURCE.replace('<h2>FAQ</h2><p>e</p>', '');
+      const avecFaq = `${sansFaq}<h2>Foire aux questions</h2><p>e</p><h2>En bref</h2><p>f</p><h2>À retenir</h2><p>g</p>`;
+      const m = mesurerCibles(sansFaq, avecFaq, [CIBLE_AJOUT]);
+      expect(m.mesures.ajout).toEqual({ avant: 4, apres: 4 });
+      expect(m.insuffisantes).toEqual([CIBLE_AJOUT]);
+    });
+
+    test('sans la cible, le nombre de sections n\'est jamais jugé', () => {
+      const m = mesurerCibles(SOURCE, SOURCE, ['titres']);
+      expect(m.mesures.ajout).toBeUndefined();
+      expect(m.insuffisantes).toEqual(['titres']);
+    });
+
+    test('le score départage : la génération qui porte la section l\'emporte', () => {
+      const plus = SOURCE.replace('<h2>FAQ</h2>', '<h2>Les aides disponibles</h2><p>z</p><h2>FAQ</h2>');
+      expect(mesurerCibles(SOURCE, plus, [CIBLE_AJOUT]).score)
+        .toBeLessThan(mesurerCibles(SOURCE, SOURCE, [CIBLE_AJOUT]).score);
+    });
+  });
+
+  describe('reprise — demander l\'ajout sans faire réécrire le reste', () => {
+    test('le bloc chiffre le manque, liste les titres d\'origine et demande une section NEUVE', () => {
+      const r = repriseConsigne(mesurerCibles(SOURCE, SOURCE, [CIBLE_AJOUT]));
+      expect(r).toMatch(/LA SECTION DEMANDÉE PAR LA CONSIGNE N'A PAS ÉTÉ AJOUTÉE/);
+      expect(r).toMatch(/en compte 4 contre 4 à l'origine/);
+      expect(r).toMatch(/AJOUTE une section H2 NEUVE/);
+      expect(r).toContain('Compte et inscription');
+      expect(r).not.toContain('« FAQ »');
+      expect(r).toMatch(/elle n'en\s+remplace aucune/);
+    });
+
+    test('il ne dit JAMAIS « réécris » : c\'est cette relance qui avait fait réécrire tous les titres', () => {
+      const r = repriseConsigne(mesurerCibles(SOURCE, SOURCE, [CIBLE_AJOUT]));
+      expect(r).not.toMatch(/RÉÉCRIS POUR DE BON/);
+      expect(r).not.toMatch(/LA CONSIGNE DE L'ÉQUIPE N'A PAS ÉTÉ APPLIQUÉE/);
+      expect(r).not.toMatch(/à ne PAS reprendre/);
+      expect(r).not.toMatch(/nouvel angle/);
+    });
+
+    test('titres à changer ET section à ajouter : deux blocs distincts', () => {
+      const r = repriseConsigne(mesurerCibles(SOURCE, SOURCE, ['titres', CIBLE_AJOUT]));
+      expect(r).toMatch(/les TITRES H2 : seulement 0 titre\(s\) sur 4/);
+      expect(r).toMatch(/LA SECTION DEMANDÉE PAR LA CONSIGNE N'A PAS ÉTÉ AJOUTÉE/);
+      // Aucune ligne de la liste « à réécrire » ne parle de l'ajout.
+      expect(r).not.toMatch(/undefined|NaN/);
+    });
+
+    test('sans ajout en défaut, la reprise est celle d\'avant, à l\'identique', () => {
+      const m = mesurerCibles(SOURCE, SOURCE, ['intro', 'titres']);
+      expect(repriseConsigne(m)).not.toMatch(/SECTION DEMANDÉE/);
+    });
+  });
+});
+
+// ── LA CONSIGNE EST RELUE À LA FIN DU MESSAGE (15/12/2026) ─────────────────────
+// Elle n'était écrite qu'à la fin du prompt système, loin au-dessus de l'article,
+// de l'audit et des sources. Retour de l'équipe : « la consigne ne pèse pas
+// lourd », en MAJ ciblée comme en refonte.
+describe('rappelConsigne — le bloc de fin de message', () => {
+  const CONSIGNE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+
+  test('le texte de la consigne y figure mot pour mot', () => {
+    expect(rappelConsigne(CONSIGNE, 'ciblee')).toContain(CONSIGNE);
+    expect(rappelConsigne(`  ${CONSIGNE}  `, 'ciblee')).toContain(`\n${CONSIGNE}\n`);
+  });
+
+  test('chaque demande est à exécuter, et un ajout n\'est pas un renommage', () => {
+    const r = rappelConsigne(CONSIGNE, 'ciblee');
+    expect(r).toMatch(/À EXÉCUTER DEMANDE PAR DEMANDE/);
+    expect(r).toMatch(/exécute CHACUNE/);
+    expect(r).toMatch(/AJOUTER[^\n]*: l'élément est NEUF/);
+    expect(r).toMatch(/Renommer ou réécrire un élément\s+existant n'est pas un ajout/);
+    expect(r).toMatch(/CHANGER, RÉÉCRIRE/);
+    expect(r).toMatch(/RETIRER, ENLEVER/);
+  });
+
+  test('MAJ ciblée : le reste garde son texte, titres compris', () => {
+    const r = rappelConsigne(CONSIGNE, 'ciblee');
+    expect(r).toMatch(/C'est une MAJ CIBLÉE/);
+    expect(r).toMatch(/texte d'origine reste tel quel — titres compris/);
+    expect(r).not.toMatch(/C'est une REFONTE/);
+  });
+
+  test('refonte : la consigne s\'ajoute à la réécriture complète, elle ne la limite pas', () => {
+    const r = rappelConsigne('Change l\'introduction et les H2', 'refonte');
+    expect(r).toMatch(/C'est une REFONTE : la consigne S'AJOUTE à la réécriture complète/);
+    expect(r).toMatch(/ne la limite pas aux passages qu'elle nomme/);
+    expect(r).not.toMatch(/MAJ CIBLÉE/);
+  });
+
+  test('restructuration, ou ampleur inconnue : jamais de phrase de portée fausse', () => {
+    expect(rappelConsigne(CONSIGNE, 'restructuration')).toMatch(/C'est une RESTRUCTURATION/);
+    const inconnue = rappelConsigne(CONSIGNE, 'constructor');
+    expect(inconnue).toContain(CONSIGNE);
+    expect(inconnue).not.toMatch(/C'est une /);
+    // `{…}['constructor']` rendrait une fonction, écrite telle quelle dans le prompt.
+    expect(inconnue).not.toMatch(/function|native code/);
+  });
+
+  test('le verrou des liens reste au-dessus, et un compte rendu est demandé', () => {
+    const r = rappelConsigne(CONSIGNE, 'refonte');
+    expect(r).toMatch(/Seul le verrou des liens passe avant elle/);
+    expect(r).toMatch(/Dans notes_redaction, commence par une ligne « Consigne : »/);
+  });
+
+  test('sans consigne : aucun bloc', () => {
+    expect(rappelConsigne('', 'refonte')).toBe('');
+    expect(rappelConsigne('   ', 'ciblee')).toBe('');
+    expect(rappelConsigne(undefined, 'ciblee')).toBe('');
   });
 });

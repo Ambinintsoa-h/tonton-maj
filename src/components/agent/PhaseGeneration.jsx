@@ -28,7 +28,7 @@ import { MAX_INSTRUCTION_CHARS } from '../../utils/generationPrompt';
 // phase 4 : trois copies d'un seuil, ce serait trois occasions de divergence.
 import { MOTS_MAX_PHRASE, MAX_H2_AVEC_MOT_CLE } from '../../utils/stylePatterns';
 import { FAQ_MIN_QUESTIONS, FAQ_MAX_QUESTIONS } from '../../utils/faq';
-import { CIBLE_CORPS } from '../../utils/consigneCibles';
+import { CIBLE_CORPS, CIBLE_AJOUT } from '../../utils/consigneCibles';
 import InternalLinksField from './InternalLinksField';
 import AuditChecklist from './AuditChecklist';
 import { LANGUES } from '../../utils/langues';
@@ -162,7 +162,21 @@ export default function PhaseGeneration({
   // `corps` n'est pas une cible de la consigne : c'est l'ampleur (refonte) qui la
   // pose. Elle a sa propre ligne ci-dessous — écrire « la consigne demandait » à
   // propos d'une refonte lancée sans consigne serait faux.
-  const ciblesNommees = (cc?.apres?.insuffisantes || []).filter((c) => c !== CIBLE_CORPS);
+  // `ajout` non plus : une section à AJOUTER n'est pas un passage « resté trop
+  // proche de l'original ». Elle a sa ligne juste en dessous.
+  const ciblesNommees = (cc?.apres?.insuffisantes || []).filter((c) => c !== CIBLE_CORPS && c !== CIBLE_AJOUT);
+  // LA CONSIGNE DEMANDAIT UNE SECTION DE PLUS ET ELLE N'Y EST PAS (15/12/2026).
+  // Cas mesuré : « ajoutes un nouveau H2 » en MAJ ciblée, 8 titres avant, 8 après,
+  // et rien ne le disait. Affiché seulement quand le manque subsiste après les
+  // reprises automatiques.
+  const ajout = cc?.apres?.insuffisantes?.includes(CIBLE_AJOUT) ? cc.apres.mesures?.ajout : null;
+  if (ajout) {
+    constats.push({
+      cle: 'consigne-ajout', icone: '🎯',
+      texte: `La consigne demandait d'ajouter une section H2 : l'article en compte ${ajout.apres} contre ${ajout.avant} à l'origine`
+        + `${cc.relances ? `, malgré ${cc.relances} reprise(s) automatique(s)` : ''}. À ajouter en relecture.`,
+    });
+  }
   if (ciblesNommees.length) {
     const noms = ciblesNommees
       .map((c) => ({ chapo: 'le chapô', intro: "l'introduction", titres: 'les titres H2' }[c] || c)).join(', ');
