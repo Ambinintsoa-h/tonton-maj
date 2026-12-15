@@ -211,6 +211,54 @@ describe('runQatRewrite — consigne = fil conducteur', () => {
     expect(systeme).not.toMatch(/FIL CONDUCTEUR/);
   });
 
+  // ── ACTIONS PRIORITAIRES TRANSMISES SOUS UNE CONSIGNE (15/12/2026) ─────────
+  // Une ligne de lot « Refonte » avec consigne envoie désormais les actions P1
+  // (pipeline.js). Les envoyer sous « n'en retiens que le NÉCESSAIRE […] une
+  // conclusion qui dilue la consigne ne s'applique pas » aurait été les
+  // transmettre pour rien. L'en-tête annonce donc ce qui est réellement en dessous.
+  describe('l\'en-tête de l\'audit dit ce qui est transmis', () => {
+    const P1 = { priority: 'P1', action: 'Ajouter une section sur le dimensionnement' };
+    const AUDIT_P1 = { ...AUDIT, priority_actions: [P1, { priority: 'P2', action: 'Ajouter un bloc auteur' }] };
+    const MINIMUM = {
+      a_supprimer: false, sources_check: false, recent_context: true, priority_actions: [],
+      seo_geo_gaps: false, eeat_recommendations: false, strategic_recommendation: false, tldr: false,
+    };
+    const AVEC_P1 = { ...MINIMUM, priority_actions: ['P1'] };
+    const base = { instruction: 'Change l\'introduction.', consigneFilConducteur: true, depth: 'refonte' };
+
+    test('actions P1 transmises : le modèle est dit de les appliquer, la consigne prime en cas de contradiction', async () => {
+      const { message } = await lancer({ ...base, audit: AUDIT_P1, auditSelection: AVEC_P1 });
+      expect(message).toMatch(/COMPLÉMENTAIRES \(la consigne de l'équipe mène\)/);
+      expect(message).toMatch(/Applique AUSSI les actions prioritaires listées ci-dessous/);
+      expect(message).toMatch(/Seule une conclusion qui CONTREDIT la consigne ne s'applique pas/);
+      // L'ancien cadrage les aurait fait écarter : « nécessaire » et « dilue ».
+      expect(message).not.toMatch(/n'en retiens que le NÉCESSAIRE/i);
+      expect(message).not.toMatch(/ou la dilue/);
+      // …et elles sont bien là : la P1 part, la P2 non.
+      expect(message).toContain('Ajouter une section sur le dimensionnement');
+      expect(message).not.toContain('Ajouter un bloc auteur');
+    });
+
+    test('sélection au minimum (MAJ ciblée, ligne « Selon l\'audit ») : en-tête d\'avant, à l\'identique', async () => {
+      const { message } = await lancer({ ...base, depth: 'ciblee', audit: AUDIT_P1, auditSelection: MINIMUM });
+      expect(message).toMatch(/n'en retiens que le NÉCESSAIRE/i);
+      expect(message).toMatch(/ou la dilue, ne s'applique pas/);
+      expect(message).not.toMatch(/Applique AUSSI/);
+    });
+
+    test('P1 cochées mais audit sans action P1 : rien n\'est transmis, donc rien n\'est annoncé', async () => {
+      const { message } = await lancer({ ...base, audit: { ...AUDIT, priority_actions: [{ priority: 'P2', action: 'x' }] }, auditSelection: AVEC_P1 });
+      expect(message).toMatch(/n'en retiens que le NÉCESSAIRE/i);
+      expect(message).not.toMatch(/Applique AUSSI/);
+    });
+
+    test('écran interactif (pas de fil conducteur) : l\'audit pilote, en-tête inchangé', async () => {
+      const { message } = await lancer({ instruction: 'Directives rédigées.', depth: 'refonte', audit: AUDIT_P1, auditSelection: AVEC_P1 });
+      expect(message).toMatch(/CONCLUSIONS DE L'AUDIT \(elles pilotent la réécriture\)/);
+      expect(message).not.toMatch(/Applique AUSSI/);
+    });
+  });
+
   // ── MAJ ciblée menée par une consigne (23/11/2026) ──────────────────────────
   // Constaté en production (article réel, consigne « Change les H2, le chapô et
   // l'introduction ») : chapô réécrit, mais introduction seulement reformulée. Le bloc
