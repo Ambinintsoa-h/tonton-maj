@@ -144,4 +144,54 @@ describe('ce qui ne doit PAS s\'afficher', () => {
     } });
     expect(screen.queryByText(/Refonte peu réécrite/)).not.toBeInTheDocument();
   });
+
+  // RÈGLE 14 — une phrase a été retirée par le code : le rédacteur doit le savoir.
+  it('signature d\'auteur inventée retirée : dite, avec le nom', () => {
+    avec({ constatSignature: { retirees: [{ nom: 'Julien Marchetti', phrase: 'Article rédigé avec la relecture technique de Julien Marchetti, expert certifié.' }], signalees: [] } });
+    expect(screen.getByText(/1 signature\(s\) d'auteur inventée\(s\) retirée\(s\) par le code \(« Julien Marchetti »\)/)).toBeInTheDocument();
+    expect(screen.getByText(/donnez le nom réel dans la consigne/)).toBeInTheDocument();
+  });
+
+  it('signature laissée en place (paragraphe à lien) : signalée, phrase citée', () => {
+    avec({ constatSignature: { retirees: [], signalees: [{ nom: 'Julien Meyrand', phrase: 'Article rédigé par Julien Meyrand, expert certifié RGE.' }] } });
+    expect(screen.getByText(/non retirée \(son paragraphe porte un lien\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Article rédigé par Julien Meyrand, expert certifié RGE\./)).toBeInTheDocument();
+  });
+
+  it('aucune signature : aucune ligne', () => {
+    avec({ constatSignature: null, phrasesLongues: [{ mots: 30 }] });
+    expect(screen.queryByText(/signature/i)).not.toBeInTheDocument();
+  });
+
+  // PASSE DE RÉÉCRITURE CIBLÉE — des paragraphes ont été réécrits après la génération.
+  it('réécriture ciblée : dite même quand elle a suffi, avec l\'avant et l\'après', () => {
+    avec({ constatConsigne: {
+      cibles: ['corps'], relances: 2,
+      apres: { insuffisantes: [], mesures: { corps: { phrases: 121, reprises: 18, part: 0.15 } } },
+      reecriture: { tours: 1, soumis: 44, appliques: 41, rejets: { chiffres: 3 }, avant: { phrases: 121, reprises: 80, part: 0.66 }, apres: { phrases: 121, reprises: 18, part: 0.15 } },
+    } });
+    expect(screen.getByText(/Réécriture ciblée : 41 paragraphe\(s\) encore calqué\(s\) sur l'article d'origine ont été réécrits par une passe dédiée — phrases calquées 66 % → 15 %/)).toBeInTheDocument();
+    expect(screen.getByText(/le sens est à relire/)).toBeInTheDocument();
+    expect(screen.queryByText(/Refonte peu réécrite/)).not.toBeInTheDocument();
+  });
+
+  it('réécriture ciblée insuffisante : les deux lignes, et « peu réécrite » nomme la passe', () => {
+    avec({ constatConsigne: {
+      cibles: ['corps'], relances: 2,
+      apres: { insuffisantes: ['corps'], mesures: { corps: { phrases: 121, reprises: 40, part: 0.33 } } },
+      reecriture: { tours: 2, soumis: 60, appliques: 25, rejets: {}, avant: { part: 0.66 }, apres: { part: 0.33 } },
+    } });
+    expect(screen.getByText(/Réécriture ciblée : 25 paragraphe\(s\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Refonte peu réécrite : 40 phrase\(s\) sur 121 \(33 %\).*malgré 2 reprise\(s\) automatique\(s\) et la passe de réécriture ciblée/)).toBeInTheDocument();
+  });
+
+  it('passe tentée sans rien poser : aucune ligne « réécriture ciblée »', () => {
+    avec({ constatConsigne: {
+      cibles: ['corps'], relances: 2,
+      apres: { insuffisantes: ['corps'], mesures: { corps: { phrases: 14, reprises: 14, part: 1 } } },
+      reecriture: { tours: 1, soumis: 5, appliques: 0, rejets: {}, echec: 'appel en échec (529)' },
+    } });
+    expect(screen.queryByText(/Réécriture ciblée :/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Refonte peu réécrite/)).toBeInTheDocument();
+  });
 });

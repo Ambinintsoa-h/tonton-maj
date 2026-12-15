@@ -183,7 +183,47 @@ export default function PhaseGeneration({
       cle: 'refonte', icone: '♻️',
       texte: `Refonte peu réécrite : ${corps.reprises} phrase(s) sur ${corps.phrases} (${Math.round(corps.part * 100)} %) `
         + `sont recopiées ou calquées sur l'article d'origine`
-        + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}. À réécrire en relecture.`,
+        + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}`
+        + `${cc.reecriture ? ' et la passe de réécriture ciblée' : ''}. À réécrire en relecture.`,
+    });
+  }
+  // PASSE DE RÉÉCRITURE CIBLÉE (15/12/2026). Quand les reprises laissent le texte
+  // calqué — cas mesuré : article déjà refondu par Tonton —, une passe dédiée
+  // réécrit les seuls paragraphes fautifs. Le code a vérifié liens, chiffres et
+  // noms propres ; personne n'a relu le SENS. La ligne le dit, même quand tout
+  // s'est bien passé : ces paragraphes n'ont été vus que par le code.
+  const re = cc?.reecriture;
+  if (re?.appliques > 0) {
+    const pct = (m) => Math.round((m?.part || 0) * 100);
+    constats.push({
+      cle: 'reecriture', icone: '🔁',
+      texte: `Réécriture ciblée : ${re.appliques} paragraphe(s) encore calqué(s) sur l'article d'origine ont été `
+        + `réécrits par une passe dédiée — phrases calquées ${pct(re.avant)} % → ${pct(re.apres)} %. `
+        + 'Liens, chiffres et noms propres vérifiés par le code ; le sens est à relire.',
+    });
+  }
+  // SIGNATURES D'AUTEUR INVENTÉES. Le modèle en écrivait pour répondre à l'action
+  // « Ajouter un auteur expert identifiable » de l'audit : un nom, un titre, une
+  // certification — personne de réel. Le code les retire désormais à la génération
+  // (signatureAuteur.js) ; la ligne le DIT, avec le nom, pour que le rédacteur sache
+  // qu'une phrase a disparu et pourquoi. Une signature laissée en place (son
+  // paragraphe porte un lien, que le code ne touche jamais) est signalée à part.
+  const cs = qatArticle?.constatSignature;
+  if (cs?.retirees?.length) {
+    const noms = cs.retirees.map((x) => x.nom).filter(Boolean);
+    constats.push({
+      cle: 'signature', icone: '✂️',
+      texte: `${cs.retirees.length} signature(s) d'auteur inventée(s) retirée(s) par le code`
+        + `${noms.length ? ` (« ${noms.slice(0, 2).join(' », « ')} »)` : ''} : `
+        + 'personne de ce nom dans l\'article d\'origine ni dans les consignes. '
+        + 'Pour signer l\'article, donnez le nom réel dans la consigne.',
+    });
+  }
+  if (cs?.signalees?.length) {
+    constats.push({
+      cle: 'signature-signalee', icone: '⚠️',
+      texte: `Signature d'auteur absente de l'article d'origine, non retirée (son paragraphe porte un lien) : `
+        + `« ${String(cs.signalees[0].phrase || '').slice(0, 120)} ». À supprimer à la main si elle est inventée.`,
     });
   }
   // LA CONSIGNE EXCLUAIT LES AUTRES SAISONS ET DES PASSAGES EN PARLENT ENCORE après

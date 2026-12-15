@@ -45,6 +45,11 @@ import { runQatRewrite } from './agentQat';
 // eslint-disable-next-line import/first
 import { searchWeb } from './search';
 // eslint-disable-next-line import/first
+import {
+  ORIGINE as REFONTE_ORIGINE, CALQUE as REFONTE_CALQUE, REECRIT_HTML as REFONTE_REECRITE,
+  propositions as refontePropositions,
+} from '../utils/__fixtures__/refonteCalquee';
+// eslint-disable-next-line import/first
 import { callClaudeWithProgress, callClaudeStream, callClaude, scrapeSource, checkLinksLive, fetchSiteUrls } from './agent';
 
 /**
@@ -58,7 +63,11 @@ import { callClaudeWithProgress, callClaudeStream, callClaude, scrapeSource, che
  * On filtre sur le LABEL, qui est le 5e argument de callClaudeWithProgress.
  */
 const appelsGeneration = () => callClaudeWithProgress.mock.calls
-  .filter(([, , , , label]) => !/Mise en gras/i.test(String(label || ''))).length;
+  .filter(([, , , , label]) => !/Mise en gras|Réécriture ciblée/i.test(String(label || ''))).length;
+
+/** Nombre d'appels de la PASSE DE RÉÉCRITURE CIBLÉE (refonte encore calquée). */
+const appelsReecriture = () => callClaudeWithProgress.mock.calls
+  .filter(([, , , , label]) => /Réécriture ciblée/i.test(String(label || ''))).length;
 
 /** Nombre d'appels de la PASSE DE GRAS. */
 const appelsGras = () => callClaudeWithProgress.mock.calls
@@ -921,6 +930,167 @@ describe('runQatRewrite — une refonte qui recopie l\'article est mesurée, pui
 // Article réel : consigne « parle du gagnant de la saison 2026… ». Les requêtes de
 // l'audit venaient du début de l'article, jamais de la consigne : le gagnant n'était
 // dans aucune source, le garde-fou « limite de mémoire » interdisait de l'affirmer.
+// ── RÉÉCRITURE CIBLÉE — quand les reprises ne suffisent pas ─────────────────
+// Mesuré en production le 15/12/2026 : sur un article déjà refondu par Tonton,
+// deux reprises complètes laissaient 66 % de phrases calquées. Une passe dédiée
+// reprend alors les seuls paragraphes fautifs.
+describe('runQatRewrite — refonte encore calquée après les reprises : passe de réécriture ciblée', () => {
+  const gen = (html) => ({ h1: 'T', article_html: html, mot_cle_retenu: 'x' });
+  /** Générations servies dans l'ordre ; `passe` répond à la réécriture ciblée. */
+  const lancer = async (generations, passe, extra = {}) => {
+    const file = [...generations];
+    callClaudeWithProgress.mockImplementation(async (...args) => {
+      const libelle = String(args[4] || '');
+      if (/Mise en gras/i.test(libelle)) return reply({ passages: [] });
+      if (/Réécriture ciblée/i.test(libelle)) { if (passe instanceof Error) throw passe; return reply(passe); }
+      return reply(file.shift());
+    });
+    const steps = [];
+    const r = await runQatRewrite({
+      ...baseArgs(REFONTE_ORIGINE), depth: 'refonte', onStep: (m) => steps.push(m), ...extra,
+    });
+    return { ...r, steps: steps.join('\n') };
+  };
+  const TROIS_CALQUES = [gen(REFONTE_CALQUE), gen(REFONTE_CALQUE), gen(REFONTE_CALQUE)];
+
+  test('trois générations calquées, puis UNE passe : le texte rendu est réécrit, le constat le dit', async () => {
+    const { article, steps } = await lancer(TROIS_CALQUES, refontePropositions());
+    expect(appelsGeneration()).toBe(3);
+    expect(appelsReecriture()).toBe(1);
+    expect(article.html).toContain('Pour une toiture couverte');
+    expect(article.html).not.toContain('reste la pièce de base des charpentes couvertes');
+    expect(article.constatConsigne).toMatchObject({
+      cibles: ['corps'], relances: 2,
+      avant: { mesures: { corps: { phrases: 14, reprises: 14, part: 1 } } },
+      apres: { mesures: { corps: { phrases: 14, reprises: 0, part: 0 } }, insuffisantes: [] },
+      reecriture: {
+        tours: 1, soumis: 5, appliques: 5, rejets: {},
+        avant: { reprises: 14, part: 1 }, apres: { reprises: 0, part: 0 },
+      },
+    });
+    expect(steps).toMatch(/Réécriture ciblée : 5 paragraphe\(s\) réécrit\(s\) sur 5 soumis — phrases calquées 100 % → 0 %/);
+  });
+
+  test('RÈGLES 8 ET 9 — le lien du paragraphe réécrit sort intact, une seule fois', async () => {
+    const { article } = await lancer(TROIS_CALQUES, refontePropositions(), { contentHtml: REFONTE_CALQUE, content: REFONTE_CALQUE });
+    expect(article.html.match(/href="https:\/\/isolation-phonique\.com\/sabots\/"/g)).toHaveLength(1);
+    expect(article.html).toMatch(/des <a href="https:\/\/isolation-phonique\.com\/sabots\/"[^>]*>sabots métalliques<\/a> tiennent chaque pièce/);
+  });
+
+  test('refonte réécrite du premier coup : la passe n\'est JAMAIS appelée', async () => {
+    const { article } = await lancer([gen(REFONTE_REECRITE)], refontePropositions());
+    expect(appelsGeneration()).toBe(1);
+    expect(appelsReecriture()).toBe(0);
+    expect(article.constatConsigne.reecriture).toBeUndefined();
+  });
+
+  test('MAJ ciblée : le texte est censé rester — la passe n\'est JAMAIS appelée', async () => {
+    await lancer([gen(REFONTE_CALQUE)], refontePropositions(), { depth: 'ciblee' });
+    expect(appelsReecriture()).toBe(0);
+  });
+
+  test('NON BLOQUANTE — la passe échoue : l\'article généré est rendu, le constat garde « peu réécrite »', async () => {
+    const { article, steps } = await lancer(TROIS_CALQUES, new Error('529 overloaded'));
+    expect(article.html).toContain('reste la pièce de base des charpentes couvertes');
+    expect(article.constatConsigne.apres.insuffisantes).toEqual(['corps']);
+    expect(article.constatConsigne.reecriture).toMatchObject({ appliques: 0, echec: 'appel en échec (529 overloaded)' });
+    expect(steps).toMatch(/Réécriture ciblée : appel en échec/);
+  });
+
+  test('la passe ne pose rien (tout refusé) : la mesure des reprises reste celle du constat', async () => {
+    const tropCourt = { paragraphes: [1, 2, 3, 4, 5].map((id) => ({ id, texte: 'Le tarif dépend de trois critères.' })) };
+    const { article } = await lancer(TROIS_CALQUES, tropCourt);
+    expect(article.constatConsigne.apres.mesures.corps).toEqual({ phrases: 14, reprises: 14, part: 1 });
+    expect(article.constatConsigne.reecriture.appliques).toBe(0);
+  });
+});
+
+// ── RÈGLE 14 — AUCUNE PERSONNE INVENTÉE ─────────────────────────────────────
+// Relevé en production le 15/12/2026 : le modèle écrivait une signature d'auteur
+// expert (nom, titre, certification) pour répondre à l'action « Ajouter un auteur
+// expert identifiable » de l'audit. Personne de réel : Tonton n'a aucune donnée
+// d'auteur. La consigne l'interdit, et le code retire ce qui passe quand même.
+describe('runQatRewrite — aucune signature d\'auteur inventée', () => {
+  const CORPS = '<h2>Les fermes de charpente</h2><p>La ferme reprend les charges de la toiture et les transmet aux murs porteurs du bâtiment.</p>';
+  const SIGNATURE = '<p>Article rédigé avec la relecture technique de Julien Marchetti, <strong>expert certifié</strong> en charpente bois, membre d\'un bureau d\'études structure. Dernière mise à jour : 15 décembre 2026.</p>';
+  const rendre = (article_html) => callClaudeWithProgress.mockResolvedValue(reply({ h1: 'T', article_html, mot_cle_retenu: 'x' }));
+  const promptEnvoye = () => callClaudeWithProgress.mock.calls[0][1].messages[0].content;
+
+  test.each(['refonte', 'ciblee'])('la règle est dite à la FIN du message, quelle que soit l\'ampleur (%s)', async (depth) => {
+    rendre(CORPS);
+    await runQatRewrite({ ...baseArgs('<p>Ancien texte.</p>'), depth });
+    const p = promptEnvoye();
+    expect(p).toMatch(/AUCUNE PERSONNE INVENTÉE — prime sur l'audit/);
+    expect(p).toMatch(/Le code retire toute signature/);
+    // Après les contraintes rédactionnelles, juste avant la demande de JSON : là
+    // où une règle est lue (règle 13).
+    expect(p.indexOf('AUCUNE PERSONNE INVENTÉE')).toBeGreaterThan(p.indexOf('AUCUNE phrase de plus de 20 mots'));
+    expect(p.indexOf('AUCUNE PERSONNE INVENTÉE')).toBeLessThan(p.indexOf('Produis maintenant le JSON'));
+  });
+
+  test('le socle système mis en cache ne porte PAS la règle (il doit rester identique à l\'audit)', async () => {
+    rendre(CORPS);
+    await runQatRewrite(baseArgs('<p>Ancien texte.</p>'));
+    const systeme = JSON.stringify(callClaudeWithProgress.mock.calls[0][1].system);
+    expect(systeme).not.toMatch(/AUCUNE PERSONNE INVENT/);
+  });
+
+  test('la signature inventée est RETIRÉE du texte rendu, sans relancer la génération ; la date reste', async () => {
+    rendre(`${SIGNATURE}${CORPS}`);
+    const etapes = [];
+    const { article } = await runQatRewrite({ ...baseArgs(`<p>Ancien texte.</p>${CORPS}`), depth: 'ciblee', onStep: (m) => etapes.push(m) });
+    expect(article.html).not.toMatch(/Julien Marchetti/);
+    expect(article.html).not.toMatch(/relecture technique/);
+    expect(article.html).toMatch(/Dernière mise à jour : 15 décembre 2026\./);
+    expect(article.html).toMatch(/La ferme reprend les charges/);
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatSignature).toEqual({
+      retirees: [{ nom: 'Julien Marchetti', phrase: expect.stringContaining('Julien Marchetti') }],
+      signalees: [],
+    });
+    expect(etapes.join('\n')).toMatch(/1 signature\(s\) d'auteur inventée\(s\) retirée\(s\) par le code \(« Julien Marchetti »\)/);
+  });
+
+  test('un auteur DÉJÀ dans l\'article d\'origine est gardé : aucun constat', async () => {
+    const origine = `<p>Rédigé par Paul Martin, artisan charpentier depuis 2004.</p>${CORPS}`;
+    rendre(`<p>Article rédigé par Paul Martin, artisan charpentier.</p>${CORPS}`);
+    const { article } = await runQatRewrite({ ...baseArgs(origine), depth: 'ciblee' });
+    expect(article.html).toMatch(/Article rédigé par Paul Martin, artisan charpentier\./);
+    expect(article.constatSignature).toBeNull();
+  });
+
+  test('un auteur donné dans la CONSIGNE est gardé', async () => {
+    rendre(`<p>Article rédigé par Paul Martin, artisan charpentier.</p>${CORPS}`);
+    const { article } = await runQatRewrite({
+      ...baseArgs(`<p>Ancien texte.</p>${CORPS}`), depth: 'ciblee',
+      instruction: 'Signe l\'article : Paul Martin, artisan charpentier.',
+    });
+    expect(article.html).toMatch(/Article rédigé par Paul Martin/);
+    expect(article.constatSignature).toBeNull();
+  });
+
+  test('RÈGLES 8 ET 9 — dans un paragraphe qui porte un lien, la signature est SIGNALÉE et le lien reste', async () => {
+    const lien = '<a href="https://isolation-phonique.com/guide/">notre guide</a>';
+    const origine = `<p>Voir ${lien} avant de commencer les travaux.</p>${CORPS}`;
+    rendre(`<p>Article rédigé par Julien Meyrand, expert certifié RGE. Voir ${lien} avant de commencer les travaux.</p>${CORPS}`);
+    const { article } = await runQatRewrite({ ...baseArgs(origine), depth: 'ciblee' });
+    expect(article.html).toMatch(/Julien Meyrand/);
+    expect(article.html).toMatch(/href="https:\/\/isolation-phonique\.com\/guide\/"/);
+    expect(article.constatSignature).toEqual({
+      retirees: [],
+      signalees: [{ nom: 'Julien Meyrand', phrase: expect.stringContaining('Julien Meyrand') }],
+    });
+  });
+
+  test('sans signature : aucun constat, et rien n\'est dit', async () => {
+    rendre(CORPS);
+    const etapes = [];
+    const { article } = await runQatRewrite({ ...baseArgs(`<p>Ancien texte.</p>${CORPS}`), depth: 'ciblee', onStep: (m) => etapes.push(m) });
+    expect(article.constatSignature).toBeNull();
+    expect(etapes.join('\n')).not.toMatch(/signature/i);
+  });
+});
+
 describe('recherche web guidée par la consigne', () => {
   const OK = reply({ h1: 'T', article_html: '<h2>A</h2><p>B</p>', mot_cle_retenu: 'x' });
   const GAGNANT = { title: 'Les Intrépides sacrés', url: 'https://exemple.fr/gagnant', content: 'Les Intrépides ont remporté la finale du 29 mai 2026.' };

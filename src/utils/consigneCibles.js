@@ -99,7 +99,7 @@ const MAX_EXEMPLES_REPRISE = 8;
  */
 const PART_ANCRE_RENVOI = 0.6;
 /** Propos rapportés entre guillemets : une citation se reproduit mot pour mot. */
-const CITATION = /[«“"][^»”"]{25,}[»”"]/;
+export const CITATION = /[«“"][^»”"]{25,}[»”"]/;
 
 /** Titres qui ne sont pas du contenu rédactionnel : on ne demande pas de les changer. */
 const TITRE_STRUCTUREL = /^(faq|foire aux questions|questions? fr[ée]quentes?|en r[ée]sum[ée]|tl;?\s?dr|sommaire|table des mati[èe]res|conclusion)\b/i;
@@ -231,10 +231,43 @@ const phrasesDuCorps = (root) => {
     decouperEnPhrases(bloc).forEach((texte) => {
       if (CITATION.test(texte)) return;
       const mots = listeMots(texte);
-      if (mots.length >= MIN_MOTS_PHRASE) out.push({ texte, mots });
+      if (mots.length >= MIN_MOTS_PHRASE) out.push({ texte, mots, el });
     });
   });
   return out;
+};
+
+/** Les phrases d'origine, prêtes à être comparées. */
+const indexer = (avant) => {
+  const ensembles = avant.map((p) => ({ texte: p.texte, cle: p.mots.join(' '), mots: new Set(p.mots) }));
+  return { ensembles, exactes: new Map(ensembles.map((a) => [a.cle, a.texte])) };
+};
+
+/**
+ * Chaque phrase de `apres` identique à une phrase d'origine, ou CALQUÉE sur elle
+ * (`SEUIL_PHRASE_REPRISE`), en regard de la phrase d'origine la plus proche.
+ * `el` (le bloc qui porte la phrase) suit quand il est connu.
+ */
+const trouverReprises = ({ ensembles, exactes }, apres) => {
+  const reprises = [];
+  apres.forEach((p) => {
+    const identique = exactes.get(p.mots.join(' '));
+    if (identique) { reprises.push({ avant: identique, apres: p.texte, el: p.el }); return; }
+    const B = new Set(p.mots);
+    let meilleure = 0;
+    let modele = '';
+    ensembles.forEach((a) => {
+      const A = a.mots;
+      // Deux phrases de longueurs trop différentes ne peuvent pas atteindre le seuil.
+      if (A.size < B.size * SEUIL_PHRASE_REPRISE || B.size < A.size * SEUIL_PHRASE_REPRISE) return;
+      let commun = 0;
+      B.forEach((mot) => { if (A.has(mot)) commun += 1; });
+      const j = commun / (A.size + B.size - commun);
+      if (j > meilleure) { meilleure = j; modele = a.texte; }
+    });
+    if (meilleure >= SEUIL_PHRASE_REPRISE) reprises.push({ avant: modele, apres: p.texte, el: p.el });
+  });
+  return reprises;
 };
 
 /**
@@ -253,26 +286,7 @@ const mesurerCorps = (o, n) => {
   const avant = phrasesDuCorps(o);
   const apres = phrasesDuCorps(n);
   if (avant.length < MIN_PHRASES_CORPS || apres.length < MIN_PHRASES_CORPS) return null;
-  const ensembles = avant.map((p) => ({ texte: p.texte, cle: p.mots.join(' '), mots: new Set(p.mots) }));
-  const exactes = new Map(ensembles.map((a) => [a.cle, a.texte]));
-  const reprises = [];
-  apres.forEach((p) => {
-    const identique = exactes.get(p.mots.join(' '));
-    if (identique) { reprises.push({ avant: identique, apres: p.texte }); return; }
-    const B = new Set(p.mots);
-    let meilleure = 0;
-    let modele = '';
-    ensembles.forEach((a) => {
-      const A = a.mots;
-      // Deux phrases de longueurs trop différentes ne peuvent pas atteindre le seuil.
-      if (A.size < B.size * SEUIL_PHRASE_REPRISE || B.size < A.size * SEUIL_PHRASE_REPRISE) return;
-      let commun = 0;
-      B.forEach((mot) => { if (A.has(mot)) commun += 1; });
-      const j = commun / (A.size + B.size - commun);
-      if (j > meilleure) { meilleure = j; modele = a.texte; }
-    });
-    if (meilleure >= SEUIL_PHRASE_REPRISE) reprises.push({ avant: modele, apres: p.texte });
-  });
+  const reprises = trouverReprises(indexer(avant), apres);
   // Exemples pris à intervalles réguliers : les huit premières phrases reprises
   // viendraient toutes de l'introduction, et la reprise ne viserait qu'elle.
   const pas = Math.max(1, Math.ceil(reprises.length / MAX_EXEMPLES_REPRISE));
@@ -280,7 +294,42 @@ const mesurerCorps = (o, n) => {
     phrases: apres.length,
     reprises: reprises.length,
     part: reprises.length / apres.length,
-    exemples: reprises.filter((_, i) => i % pas === 0).slice(0, MAX_EXEMPLES_REPRISE),
+    exemples: reprises.filter((_, i) => i % pas === 0).slice(0, MAX_EXEMPLES_REPRISE)
+      .map(({ avant: a, apres: b }) => ({ avant: a, apres: b })),
+  };
+};
+
+/**
+ * LES PHRASES CALQUÉES, RATTACHÉES À LEUR PARAGRAPHE — pour la passe de
+ * réécriture ciblée (`reecritureCiblee.js`). Même découpe, mêmes exclusions et
+ * même seuil que `mesurerCorps` : c'est la MÊME mesure, rendue phrase par phrase
+ * au lieu d'un total. Une seconde mesure, écrite à part, finirait par diverger de
+ * la première — et la passe corrigerait autre chose que ce que le constat compte.
+ *
+ * @returns {null | {
+ *   root: Element,                       // l'arbre du nouveau texte : la passe le modifie
+ *   phrases: number,
+ *   reprises: Array<{avant:string, apres:string, el:Element}>,
+ *   juger: (texte:string) => Array<{avant:string, apres:string}>,  // un texte quelconque, contre l'original
+ * }} null quand l'un des deux textes est trop court pour conclure.
+ */
+export const reprisesDuCorps = (originalHtml, nouveauHtml) => {
+  const o = racine(originalHtml);
+  const n = racine(nouveauHtml);
+  if (!o || !n) return null;
+  const avant = phrasesDuCorps(o);
+  const apres = phrasesDuCorps(n);
+  if (avant.length < MIN_PHRASES_CORPS || apres.length < MIN_PHRASES_CORPS) return null;
+  const modeles = indexer(avant);
+  const phrasesDe = (texte) => decouperEnPhrases(String(texte || '').replace(/\s+/g, ' ').trim())
+    .filter((t) => !CITATION.test(t))
+    .map((t) => ({ texte: t, mots: listeMots(t) }))
+    .filter((ph) => ph.mots.length >= MIN_MOTS_PHRASE);
+  return {
+    root: n,
+    phrases: apres.length,
+    reprises: trouverReprises(modeles, apres),
+    juger: (texte) => trouverReprises(modeles, phrasesDe(texte)).map(({ avant: a, apres: b }) => ({ avant: a, apres: b })),
   };
 };
 
