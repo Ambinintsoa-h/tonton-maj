@@ -20,7 +20,7 @@ import { listArticleImages, carryOverImages } from '../utils/imageCarry';
 // R5 — le gras de l'article d'origine ne disparaît pas (module AUTONOME).
 import { carryOverBold, constatGras, plafonnerGras, GRAS_MIN_PAR_H2, GRAS_MAX_MOTS } from '../utils/boldCarry';
 import { runBoldPass } from './agentBold';
-import { detecterCibles, mesurerCibles, repriseConsigne, MAX_RELANCES_CONSIGNE } from '../utils/consigneCibles';
+import { detecterCibles, mesurerCibles, repriseConsigne, MAX_RELANCES_CONSIGNE, CIBLE_CORPS } from '../utils/consigneCibles';
 import {
   detecterExclusionSaisons, verifierCitations, repriseExclusion, promptJugeExclusion, MAX_RELANCES_EXCLUSION,
 } from '../utils/consigneExclusion';
@@ -1113,9 +1113,33 @@ leur texte d'origine. Limite-toi à : corriger les données fausses ou obsolète
 retirer ce que liste a_supprimer, ajouter le TL;DR, la FAQ, le tableau et les
 sections manquantes signalées en priorité haute. Tu renvoies malgré tout
 l'article ENTIER dans article_html (parties conservées incluses, à l'identique).`
+    // REFONTE : « réécris l'intégralité » ne suffisait pas (15/12/2026). Trois
+    // choses tiraient le modèle vers la copie, et rien ne les départageait :
+    //   1. le verrou liens et le bloc médias disent « reproduis à l'identique » —
+    //      lu comme « reproduis la phrase qui porte le lien » (25 liens internes
+    //      sur l'un des articles mesurés) ;
+    //   2. l'audit écrit parfois son ampleur en texte libre, « refonte ciblée :
+    //      conserver la structure… », et ce texte part toujours (ALWAYS_SENT_FIELDS) ;
+    //   3. un article refondu par Tonton quelques jours plus tôt respecte déjà
+    //      toutes les règles : le modèle n'y trouve rien à corriger et le rend.
+    // Ce bloc tranche les trois. Il n'est qu'un prompt : la mesure et la relance
+    // (cible `corps`, plus bas) sont ce qui le fait tenir.
     : `## ═══ AMPLEUR RETENUE : REFONTE TOTALE ═══
 Réécris l'intégralité de l'article, en intégrant toutes les informations encore
-valables de l'ancien texte. Aucune tournure générique conservée.`;
+valables de l'ancien texte. Aucune tournure générique conservée.
+RÉÉCRIRE N'EST PAS RECOPIER. Tu gardes les FAITS de l'ancien texte (chiffres,
+normes, dates, noms propres), pas ses PHRASES : aucune phrase d'origine n'est
+reprise telle quelle, ni à un ou deux mots près. Chaque paragraphe reçoit de
+nouvelles phrases et une nouvelle entrée en matière — y compris quand l'article
+d'origine est déjà bien écrit ou vient d'être mis à jour.
+Les liens et les médias à reproduire gardent leur href, leur texte d'ancre et
+leur balise : c'est la phrase qui les porte qui est neuve. Seule exception : des
+propos rapportés entre guillemets se reproduisent mot pour mot.
+Si l'audit parle de « conserver » une structure ou des passages, ou qualifie la
+refonte de « ciblée » ou de « modérée », cela vaut pour les INFORMATIONS, jamais
+pour le texte : l'ampleur retenue ici prime.
+Un contrôle compare ta réécriture à l'original : au-delà d'un quart de phrases
+reprises, la génération est rejetée et relancée.`;
 
   const overrideNote = resolved.overridden
     ? `\n⚠️ Le rédacteur a IMPOSÉ cette ampleur, différente de celle recommandée par l'audit (${audit?.ampleur?.decision || 'non renseignée'}). Respecte le choix du rédacteur.`
@@ -1316,13 +1340,25 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
   let article = null;
   let raw = '';
   let sanitized = null;
-  // ── LA CONSIGNE NOMME DES PASSAGES : ON VÉRIFIE, UNE FOIS, PUIS ON RELANCE ──
-  // Voir `consigneCibles.js`. Seulement pour une MAJ ciblée menée par la
-  // consigne : c'est le cas mesuré (23/11/2026). UN seul essai supplémentaire,
-  // budgété EN PLUS de `maxEssaisIA` pour ne pas manger les essais de reprise du
-  // JSON ou du verrou externe.
-  const ciblesConsigne = (resolved.depth === 'ciblee' && consigneFilConducteur && instr.texte)
-    ? detecterCibles(instr.texte) : [];
+  // ── CE QUI DEVAIT CHANGER A-T-IL CHANGÉ ? ON MESURE, PUIS ON RELANCE ────────
+  // Voir `consigneCibles.js`. Deux sources de cibles, un seul mécanisme (mesure,
+  // relance bornée, repli sur la meilleure génération) :
+  //   • la CONSIGNE de lot nomme des passages — titres H2, chapô, introduction ;
+  //   • l'AMPLEUR : une refonte totale réécrit le corps, consigne ou pas.
+  //
+  // Jusqu'au 15/12/2026 ce contrôle ne tournait QUE pour une MAJ ciblée menée par
+  // la consigne (« c'est le cas mesuré », 23/11/2026), et rien ne mesurait le
+  // corps. Mesuré depuis sur quatre articles de lot lancés en REFONTE avec la
+  // consigne « change l'introduction, les H2 et les paragraphes » : jusqu'à 94 %
+  // des phrases du corps rendues telles quelles, une introduction à 0,94 de
+  // proximité, un seul H2 changé sur 9 — et un rédacteur qui signale « aucune
+  // modification apportée par Tonton ». Le prompt disait bien « réécris
+  // l'intégralité » ; personne ne vérifiait.
+  //
+  // Budget : les relances viennent EN PLUS de `maxEssaisIA`, pour ne pas manger
+  // les essais de reprise du JSON ou du verrou externe.
+  const ciblesNommees = (consigneFilConducteur && instr.texte) ? detecterCibles(instr.texte) : [];
+  const ciblesConsigne = resolved.depth === 'refonte' ? [...ciblesNommees, CIBLE_CORPS] : ciblesNommees;
   // ── LA CONSIGNE EXCLUT D'AUTRES SAISONS : ON VÉRIFIE, UNE FOIS, PUIS ON RELANCE ──
   // Voir `consigneExclusion.js`. Tous les types de MAJ (le cas mesuré le 25/11/2026
   // était une refonte, pas une MAJ ciblée), dès qu'une consigne existe. Une relance
@@ -1330,12 +1366,32 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
   const exclusionSaisons = !!instr.texte && detecterExclusionSaisons(instr.texte);
   const essaisMax = maxEssaisIA + (ciblesConsigne.length ? MAX_RELANCES_CONSIGNE : 0)
     + (exclusionSaisons ? MAX_RELANCES_EXCLUSION : 0);
+  // ESSAIS PERDUS (JSON illisible, verrou externe, appel en échec) : comptés à
+  // part. Toute refonte porte désormais la cible `corps`, donc `essaisMax` grandit
+  // de deux pour TOUTES les refontes — sans ce second plafond, une génération qui
+  // échoue cinq fois de suite aurait été payée cinq fois au lieu de trois. Là où
+  // une consigne nomme des passages, les deux plafonds sont égaux : rien ne change.
+  const echecsMax = maxEssaisIA + (ciblesNommees.length ? MAX_RELANCES_CONSIGNE : 0)
+    + (exclusionSaisons ? MAX_RELANCES_EXCLUSION : 0);
+  let echecs = 0;
   let exclRelances = 0;
   let exclPrecedente = null;  // génération avant la relance : repli si la reprise est pire ou illisible
   let repriseExclusionTexte = '';
   let constatExclusion = { actif: exclusionSaisons, relance: false, avant: null, apres: null, passages: [] };
   let meilleure = null;     // meilleure génération valide jusqu'ici, gardée en repli des relances
   let relances = 0;
+  // POURQUOI la génération en cours a été demandée : 'cibles' (resté trop proche de
+  // l'original), 'exclusion' (autres saisons), ou null (première rédaction, ou
+  // nouvel essai après un échec). Deux décisions en dépendent, et se trompaient
+  // dès que les deux contrôles coexistent — ce qui est désormais le cas de toute
+  // refonte, qui porte la cible `corps` :
+  //   • seule une relance DES CIBLES est mise en concurrence avec la génération
+  //     précédente (on garde celle qui s'écarte le plus de l'original). Une
+  //     relance « autres saisons » corrige autre chose : la comparer sur ce score
+  //     la faisait écarter à égalité, et sa correction était perdue ;
+  //   • une relance « autres saisons » qui perd un lien externe retombe sur SA
+  //     génération d'avant, avec son constat.
+  let motifRelance = null;
   let constatConsigne = { cibles: ciblesConsigne, relance: false, relances: 0, avant: null, apres: null, retenue: null };
   // Message utilisateur de l'essai courant : enrichi à chaque rejet du détail de
   // ce qui a manqué. Relancer un prompt IDENTIQUE reproduirait la même erreur.
@@ -1380,9 +1436,30 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
     /* eslint-enable no-console */
   } catch { /* la journalisation ne doit JAMAIS empêcher une génération */ }
 
-  for (let attempt = 1; attempt <= essaisMax && !sanitized; attempt++) {
+  // ── L'APPEL D'UNE RELANCE PEUT ÉCHOUER SANS RIEN FAIRE PERDRE ───────────────
+  // Une relance n'a lieu que lorsqu'une génération VALIDE existe déjà. Si son
+  // appel lève (réseau, quota, délai), on rend un texte vide : la branche « la
+  // reprise n'a rien produit d'exploitable », juste en dessous, reprend alors la
+  // meilleure génération. Sans ce filet, une panne pendant la relance faisait
+  // perdre un article déjà payé — et toute refonte peut désormais relancer.
+  // Sans génération valide, l'erreur suit son cours comme avant (nouvel essai).
+  const appelRedaction = async (args) => {
     try {
-      const { text } = await callWithLiveText({
+      return await callWithLiveText(args);
+    } catch (e) {
+      if (!(meilleure || exclPrecedente)) throw e;
+      onStep(`⚠️ L'appel de la reprise a échoué (${e.message}) — génération précédente conservée.`);
+      return { text: '' };
+    }
+  };
+
+  for (let attempt = 1; attempt <= essaisMax && echecs < echecsMax && !sanitized; attempt++) {
+    // Lu une fois, puis remis à zéro : un nouvel essai après un échec n'hérite pas
+    // du motif de la relance qui l'a précédé.
+    const motif = motifRelance;
+    motifRelance = null;
+    try {
+      const { text } = await appelRedaction({
         // Voir le commentaire de l'audit : raisonnement désactivé pour la bascule,
         // sinon il mangerait le budget destiné à l'article.
         //
@@ -1398,7 +1475,7 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
         // tronquée est un échec total, pas partiel. La marge doit être plus
         // large qu'ailleurs, pas ajustée au plus juste.
         params: { system, max_tokens: 48000, model: selectModel('refonte', modelSelections), thinking: { type: 'disabled' }, messages: [{ role: 'user', content: currentUser }] },
-        label: attempt === 1 ? 'Rédaction de l\'article' : (relances > 0 ? `Rédaction — reprise de la consigne (${relances}/${MAX_RELANCES_CONSIGNE})` : `Rédaction — essai ${attempt}/${essaisMax}`),
+        label: attempt === 1 ? 'Rédaction de l\'article' : (relances > 0 ? `Rédaction — reprise de la ${ciblesNommees.length ? 'consigne' : 'refonte'} (${relances}/${MAX_RELANCES_CONSIGNE})` : `Rédaction — essai ${echecs + 1}/${echecsMax}`),
         pass: 'refonte',
         onStep, onReplace, onProgress, onDelta, trackCall,
         progressFrom: 55, progressTo: 88,
@@ -1410,7 +1487,8 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
         onStep('⚠️ La reprise de la consigne n\'a rien produit d\'exploitable — meilleure génération précédente conservée.');
         article = (meilleure || exclPrecedente).article;
       } else if (!article?.article_html) {
-        onStep(`⚠️ Réponse illisible ou article vide — nouvel essai (${attempt}/${essaisMax})...`);
+        echecs += 1;
+        onStep(`⚠️ Réponse illisible ou article vide — nouvel essai (${echecs}/${echecsMax})...`);
         // La FIN du texte est ce qui compte : une troncature par max_tokens se
         // voit à ce qu'elle s'arrête en plein milieu d'un objet JSON ; un
         // guillemet non échappé dans le HTML se voit à ce que la fin ne
@@ -1437,12 +1515,12 @@ complet.`;
 
       // ── Verrou liens externes + sécurité structure (règle 8, non négociable) ──
       let check = sanitizeFullArticle(sourceHtml, composed, articleUrl);
-      if (check.missing.length && meilleure && article !== meilleure.article) {
+      if (check.missing.length && meilleure && article !== meilleure.article && motif !== 'exclusion') {
         // La RELANCE a perdu un lien externe : jamais de publication avec ce
         // verrou rouge. Une génération précédente l'avait passé, on la reprend.
         onStep('⚠️ La reprise de la consigne a perdu un lien externe — meilleure génération précédente conservée.');
         ({ article, composed, check } = meilleure);
-      } else if (check.missing.length && !meilleure && exclPrecedente && article !== exclPrecedente.article) {
+      } else if (check.missing.length && exclPrecedente && article !== exclPrecedente.article && (motif === 'exclusion' || !meilleure)) {
         // Même garde pour la relance « autres saisons » : retirer une section peut
         // emporter un lien externe (règle 8) — on retombe sur la génération d'avant.
         onStep('⚠️ La reprise « autres saisons » a perdu un lien externe — génération précédente conservée.');
@@ -1450,9 +1528,10 @@ complet.`;
         constatExclusion = { ...constatExclusion, apres: exclPrecedente.n, passages: exclPrecedente.passages };
       }
       if (check.missing.length) {
-        onStep(`⚠️ ${check.missing.length} lien(s) externe(s) d'origine perdu(s) — génération rejetée, nouvel essai (${attempt}/${essaisMax})...`);
-        if (attempt >= essaisMax) {
-          throw new Error(`Verrou liens externes : ${check.missing.length} lien(s) externe(s) de l'article d'origine absent(s) de la réécriture après ${essaisMax} essais (${check.missing.join(', ')}).`);
+        echecs += 1;
+        onStep(`⚠️ ${check.missing.length} lien(s) externe(s) d'origine perdu(s) — génération rejetée, nouvel essai (${echecs}/${echecsMax})...`);
+        if (echecs >= echecsMax || attempt >= essaisMax) {
+          throw new Error(`Verrou liens externes : ${check.missing.length} lien(s) externe(s) de l'article d'origine absent(s) de la réécriture après ${echecsMax} essais (${check.missing.join(', ')}).`);
         }
         // Reprise INSTRUITE : on nomme les liens perdus et leur ancre d'origine.
         // Sans ce retour, l'essai suivant repartait du même prompt et échouait
@@ -1486,17 +1565,24 @@ N'ajoute aucun AUTRE lien externe.`;
         const repli = !!meilleure && article === meilleure.article;
         if (!repli) {
           if (relances === 0) constatConsigne.avant = mesure;
-          if (!meilleure || mesure.score < meilleure.mesure.score) {
+          // Voir `motifRelance` : seule une relance des cibles est départagée au score.
+          if (!meilleure || motif !== 'cibles' || mesure.score < meilleure.mesure.score) {
             meilleure = { article, composed, check, mesure, rang: relances };
           } else {
             onStep('ℹ️ La nouvelle rédaction ne se rapproche pas mieux de la consigne — meilleure génération précédente conservée.');
           }
           if (mesure.insuffisantes.length && relances < MAX_RELANCES_CONSIGNE && attempt < essaisMax) {
-            const noms = mesure.insuffisantes.map((c) => ({ chapo: 'chapô', intro: 'introduction', titres: 'titres H2' }[c])).join(', ');
+            const noms = mesure.insuffisantes.filter((c) => c !== CIBLE_CORPS)
+              .map((c) => ({ chapo: 'chapô', intro: 'introduction', titres: 'titres H2' }[c])).join(', ');
             relances += 1;
-            onStep(`🔁 La consigne demandait de changer ${noms} : resté(s) trop proche(s) de l'original — nouvelle rédaction ciblée (${relances}/${MAX_RELANCES_CONSIGNE}).`);
+            if (noms) onStep(`🔁 La consigne demandait de changer ${noms} : resté(s) trop proche(s) de l'original — nouvelle rédaction ciblée (${relances}/${MAX_RELANCES_CONSIGNE}).`);
+            if (mesure.insuffisantes.includes(CIBLE_CORPS)) {
+              const c = mesure.mesures.corps;
+              onStep(`🔁 Refonte : ${c.reprises} phrase(s) du corps sur ${c.phrases} reprises de l'original (${Math.round(c.part * 100)} %) — nouvelle rédaction (${relances}/${MAX_RELANCES_CONSIGNE}).`);
+            }
             constatConsigne = { ...constatConsigne, relance: true, relances };
             currentUser = `${user}${repriseConsigne(mesure)}${repriseExclusionTexte}`;
+            motifRelance = 'cibles';
             article = null;
             continue;
           }
@@ -1509,7 +1595,9 @@ N'ajoute aucun AUTRE lien externe.`;
         if (relances > 0) {
           onStep(meilleure.mesure.insuffisantes.length
             ? `ℹ️ Après ${relances} reprise(s), encore trop proche de l'original : ${meilleure.mesure.insuffisantes.join(', ')} — à retravailler en relecture.`
-            : '✅ Après reprise, la consigne est appliquée (chapô, introduction, titres).');
+            : (ciblesNommees.length
+              ? '✅ Après reprise, la consigne est appliquée (chapô, introduction, titres).'
+              : '✅ Après reprise, la refonte réécrit bien le texte.'));
         }
       }
 
@@ -1525,11 +1613,14 @@ N'ajoute aucun AUTRE lien externe.`;
         constatExclusion.passages = passages;
         if (passages.length && exclRelances < MAX_RELANCES_EXCLUSION && attempt < essaisMax) {
           exclRelances += 1;
-          exclPrecedente = { article, composed, check, n: passages.length, passages };
+          // `mesure` : la mesure des cibles de CETTE génération, pour que le constat
+          // persisté décrive bien l'article retenu si l'on y revient plus bas.
+          exclPrecedente = { article, composed, check, n: passages.length, passages, mesure: meilleure ? meilleure.mesure : null };
           repriseExclusionTexte = repriseExclusion(passages);
           constatExclusion = { ...constatExclusion, relance: true };
           onStep(`🔁 La consigne exclut les autres saisons : ${passages.length} passage(s) en parlent encore — nouvelle rédaction ciblée.`);
           currentUser = `${user}${repriseExclusionTexte}`;
+          motifRelance = 'exclusion';
           article = null;
           continue;
         }
@@ -1537,6 +1628,7 @@ N'ajoute aucun AUTRE lien externe.`;
           onStep('ℹ️ La reprise n\'a pas fait mieux sur les autres saisons — génération précédente conservée.');
           ({ article, composed, check } = exclPrecedente);
           constatExclusion = { ...constatExclusion, apres: exclPrecedente.n, passages: exclPrecedente.passages };
+          if (exclPrecedente.mesure) constatConsigne.apres = exclPrecedente.mesure;
         } else if (passages.length) {
           onStep(`ℹ️ ${passages.length} passage(s) parlant d'une autre saison restent — à retirer en relecture.`);
         } else if (exclRelances > 0) {
@@ -1863,9 +1955,10 @@ N'ajoute aucun AUTRE lien externe.`;
         // refuse les champs indéfinis, et un article ne doit pas échouer à
         // s'enregistrer pour une mesure absente (même raison que ci-dessus).
         constatFaq: faq,
-        // Mesure de la consigne (cibles, proximité avant/après, relance). null
-        // quand la consigne ne nomme aucune cible : jamais `undefined`, la
-        // persistance refuse les champs indéfinis.
+        // Mesure de ce qui devait changer (cibles, proximité avant/après, relance) :
+        // passages nommés par la consigne, et corps du texte en refonte. null quand
+        // il n'y a aucune cible : jamais `undefined`, la persistance refuse les
+        // champs indéfinis. Les textes d'origine (`originaux`) ne sont pas gardés.
         constatConsigne: ciblesConsigne.length
           ? JSON.parse(JSON.stringify(constatConsigne, (k, v) => (k === 'originaux' ? undefined : v)))
           : null,
@@ -1898,7 +1991,10 @@ N'ajoute aucun AUTRE lien externe.`;
       };
     } catch (e) {
       console.warn(`[qat rewrite] essai ${attempt}/${essaisMax}:`, e.message);
-      if (attempt >= essaisMax) throw e;
+      // Le verrou externe a déjà compté son échec avant de lever : ce second
+      // décompte n'a lieu que sur le chemin où l'on relève l'erreur aussitôt.
+      echecs += 1;
+      if (echecs >= echecsMax || attempt >= essaisMax) throw e;
       await new Promise(r => setTimeout(r, 1500 * attempt));
     }
   }

@@ -28,6 +28,7 @@ import { MAX_INSTRUCTION_CHARS } from '../../utils/generationPrompt';
 // phase 4 : trois copies d'un seuil, ce serait trois occasions de divergence.
 import { MOTS_MAX_PHRASE, MAX_H2_AVEC_MOT_CLE } from '../../utils/stylePatterns';
 import { FAQ_MIN_QUESTIONS, FAQ_MAX_QUESTIONS } from '../../utils/faq';
+import { CIBLE_CORPS } from '../../utils/consigneCibles';
 import InternalLinksField from './InternalLinksField';
 import AuditChecklist from './AuditChecklist';
 import { LANGUES } from '../../utils/langues';
@@ -158,12 +159,30 @@ export default function PhaseGeneration({
   // que les mesures à zéro ci-dessus). Sans cette ligne, le rédacteur croirait
   // « l'introduction a changé » alors qu'elle n'est que reformulée à la marge.
   const cc = qatArticle?.constatConsigne;
-  if (cc?.apres?.insuffisantes?.length) {
-    const noms = cc.apres.insuffisantes
+  // `corps` n'est pas une cible de la consigne : c'est l'ampleur (refonte) qui la
+  // pose. Elle a sa propre ligne ci-dessous — écrire « la consigne demandait » à
+  // propos d'une refonte lancée sans consigne serait faux.
+  const ciblesNommees = (cc?.apres?.insuffisantes || []).filter((c) => c !== CIBLE_CORPS);
+  if (ciblesNommees.length) {
+    const noms = ciblesNommees
       .map((c) => ({ chapo: 'le chapô', intro: "l'introduction", titres: 'les titres H2' }[c] || c)).join(', ');
     constats.push({
       cle: 'consigne', icone: '🎯',
       texte: `La consigne demandait de changer ${noms} : resté(s) trop proche(s) de l'original`
+        + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}. À réécrire en relecture.`,
+    });
+  }
+  // UNE REFONTE QUI A RECOPIÉ L'ARTICLE (15/12/2026). Quatre articles de lot sont
+  // arrivés en relecture étiquetés « refonte » avec jusqu'à 94 % de phrases
+  // reprises de l'original, et rien ne le disait : le rédacteur l'a découvert en
+  // comparant à la main avec le site. Affiché seulement quand la part reste trop
+  // haute après les reprises automatiques — une refonte qui réécrit n'affiche rien.
+  const corps = cc?.apres?.insuffisantes?.includes(CIBLE_CORPS) ? cc.apres.mesures?.corps : null;
+  if (corps) {
+    constats.push({
+      cle: 'refonte', icone: '♻️',
+      texte: `Refonte peu réécrite : ${corps.reprises} phrase(s) sur ${corps.phrases} (${Math.round(corps.part * 100)} %) `
+        + `sont reprises de l'article d'origine`
         + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}. À réécrire en relecture.`,
     });
   }

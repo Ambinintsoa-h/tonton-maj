@@ -111,4 +111,37 @@ describe('ce qui ne doit PAS s\'afficher', () => {
     avec({ constatConsigne: { cibles: ['intro'], relance: true, relances: 1, apres: { insuffisantes: [] } } });
     expect(screen.queryByText(/demandait de changer/)).not.toBeInTheDocument();
   });
+
+  // UNE REFONTE QUI A RECOPIÉ L'ARTICLE (15/12/2026). Quatre articles de lot sont
+  // arrivés en relecture étiquetés « refonte » avec jusqu'à 94 % de phrases
+  // reprises de l'original ; le rédacteur l'a découvert en comparant avec le site.
+  // Les chiffres des deux cas ci-dessous sont ceux des articles charpentebois.
+  it('une refonte restée recopiée après les reprises est DITE, avec ses chiffres', () => {
+    avec({ constatConsigne: {
+      cibles: ['corps'], relance: true, relances: 2,
+      apres: { insuffisantes: ['corps'], mesures: { corps: { phrases: 125, reprises: 117, part: 0.94 } } },
+    } });
+    expect(screen.getByText(/Refonte peu réécrite : 117 phrase\(s\) sur 125 \(94 %\)/)).toBeInTheDocument();
+    expect(screen.getByText(/malgré 2 reprise\(s\) automatique\(s\)/)).toBeInTheDocument();
+    // Aucune consigne n'a été saisie : la ligne « la consigne demandait » serait fausse.
+    expect(screen.queryByText(/demandait de changer/)).not.toBeInTheDocument();
+  });
+
+  it('consigne ET refonte en défaut : deux lignes, chacune avec son motif', () => {
+    avec({ constatConsigne: {
+      cibles: ['titres', 'corps'], relance: true, relances: 2,
+      apres: { insuffisantes: ['titres', 'corps'], mesures: { corps: { phrases: 160, reprises: 139, part: 0.87 } } },
+    } });
+    expect(screen.getByText(/demandait de changer les titres H2 :/)).toBeInTheDocument();
+    expect(screen.queryByText(/demandait de changer.*corps/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Refonte peu réécrite : 139 phrase\(s\) sur 160 \(87 %\)/)).toBeInTheDocument();
+  });
+
+  it("une refonte qui réécrit n'affiche rien : une mesure saine n'est pas une anomalie", () => {
+    avec({ constatConsigne: {
+      cibles: ['corps'], relance: false, relances: 0,
+      apres: { insuffisantes: [], mesures: { corps: { phrases: 120, reprises: 2, part: 0.02 } } },
+    } });
+    expect(screen.queryByText(/Refonte peu réécrite/)).not.toBeInTheDocument();
+  });
 });
