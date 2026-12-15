@@ -622,10 +622,183 @@ describe('runQatRewrite — la consigne nommée est vérifiée, puis relancée (
     expect(memesH2).toBeTruthy();
   });
 
-  test('hors MAJ ciblée (refonte) : aucune vérification', async () => {
-    const { article } = await lancer([gen(SOURCE)], { depth: 'refonte' });
+  // Ce test verrouillait l'inverse jusqu'au 15/12/2026 : « hors MAJ ciblée (refonte) :
+  // aucune vérification ». Il rendait la SOURCE telle quelle, en refonte, avec une
+  // consigne qui demandait de changer H2, chapô et introduction — et attendait un
+  // seul appel, sans constat. C'est exactement ce que quatre articles de lot ont
+  // produit en production : une « refonte » rendue à l'identique, et personne
+  // pour le voir.
+  test('REFONTE menée par la consigne : les passages nommés sont vérifiés AUSSI', async () => {
+    const { article, steps } = await lancer([gen(SOURCE), gen(REECRIT)], { depth: 'refonte' });
+    expect(appelsGeneration()).toBe(2);
+    const second = callClaudeWithProgress.mock.calls
+      .filter(([, , , , label]) => !/Mise en gras/i.test(String(label || '')))[1][1].messages[0].content;
+    expect(second).toMatch(/LA CONSIGNE DE L'ÉQUIPE N'A PAS ÉTÉ APPLIQUÉE/);
+    expect(second).toContain(INTRO);
+    expect(article.html).toContain('Un clic suffit');
+    expect(article.constatConsigne.cibles).toEqual(['titres', 'chapo', 'intro', 'corps']);
+    expect(article.constatConsigne.relance).toBe(true);
+    expect(article.constatConsigne.retenue).toBe('reprise');
+    expect(steps.join('\n')).toMatch(/nouvelle rédaction ciblée/);
+  });
+
+  test('REFONTE menée par la consigne, conforme du premier coup : aucune relance', async () => {
+    const { article } = await lancer([gen(REECRIT)], { depth: 'refonte' });
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatConsigne.relance).toBe(false);
+  });
+});
+
+// ── UNE REFONTE QUI RECOPIE L'ARTICLE EST MESURÉE, PUIS RELANCÉE (15/12/2026) ───
+// Mesuré en production sur deux articles charpentebois lancés en « Refonte » :
+// 139 phrases du corps sur 160 et 117 sur 125 reprises de l'original. Le prompt disait
+// « réécris l'intégralité » ; rien ne vérifiait. La cible `corps` est posée par
+// l'AMPLEUR (refonte), consigne ou pas — jamais sur une MAJ ciblée, dont le texte
+// est justement censé rester.
+describe('runQatRewrite — une refonte qui recopie l\'article est mesurée, puis relancée', () => {
+  const PHRASES = [
+    'Le chevron en épicéa traité classe 2 reste la pièce de base des charpentes couvertes.',
+    'Sa section standard mesure 75 par 63 millimètres pour une longueur de 4 mètres.',
+    'Le traitement autoclave protège le bois contre les champignons et les insectes xylophages.',
+    'La norme NF DTU 31.1 encadre la mise en œuvre des charpentes en bois massif.',
+    'Un entraxe de 60 centimètres convient à la plupart des couvertures en tuiles mécaniques.',
+    'Le douglas offre une meilleure tenue naturelle en extérieur que le sapin du Nord.',
+    'Les magasins de bricolage vendent surtout des sections courantes en longueur de 3 ou 4 mètres.',
+    'Un bois stocké à plat et sous abri conserve sa rectitude jusqu’à la pose.',
+    'Le marquage CE atteste que le classement mécanique a été contrôlé en scierie.',
+    'Une charpente sous-dimensionnée fléchit sous le poids de la neige et de la couverture.',
+    'Les sabots métalliques fixent solidement chaque chevron sur la panne sablière.',
+    'La certification PEFC garantit une gestion durable de la forêt d’origine.',
+    'Le prix au mètre linéaire varie selon l’essence, la section et le traitement.',
+    'Un devis détaillé évite les mauvaises surprises au moment de passer en caisse.',
+  ];
+  const NEUVES = [
+    'Pour une toiture couverte, l’épicéa de classe 2 s’impose comme le choix le plus courant.',
+    'On le trouve le plus souvent en barres de quatre mètres, au format 75 x 63.',
+    'Passé en autoclave, il résiste aux moisissures comme aux larves qui creusent le bois.',
+    'Sa pose obéit au NF DTU 31.1, le texte de référence du bois massif en charpente.',
+    'Sous des tuiles mécaniques, soixante centimètres d’écart entre deux pièces suffisent.',
+    'Dehors, mieux vaut du douglas : il vieillit bien sans traitement lourd.',
+    'En grande surface, l’offre se limite aux formats que tout le monde achète.',
+    'Avant le chantier, rangez les pièces bien à plat, au sec, pour qu’elles restent droites.',
+    'Cherchez l’étiquette CE : elle prouve qu’un tri mécanique a eu lieu à la scierie.',
+    'Trop fine, une pièce plie dès que la neige s’ajoute au poids des tuiles.',
+    'Sur la sablière, un sabot en acier tient chaque pièce bien mieux qu’un simple clou.',
+    'Le logo PEFC signale un bois issu d’une forêt exploitée avec mesure.',
+    'Essence, section, traitement : trois critères qui font bouger le tarif au mètre.',
+    'Demandez un chiffrage ligne par ligne avant de charger le chariot.',
+  ];
+  const corps = (ph) => `<p>${ph.slice(0, 2).join(' ')}</p>`
+    + `<h2>Essences</h2><p>${ph.slice(2, 6).join(' ')}</p>`
+    + `<h2>Pose</h2><p>${ph.slice(6, 10).join(' ')}</p><p>${ph.slice(10, 12).join(' ')}</p>`
+    + `<h2>Budget</h2><p>${ph.slice(12).join(' ')}</p>`;
+  const SOURCE = corps(PHRASES);
+  const REECRIT = corps(NEUVES);
+  const gen = (html) => ({ h1: 'T', article_html: html, mot_cle_retenu: 'x' });
+  const promptDe = (n) => callClaudeWithProgress.mock.calls
+    .filter(([, , , , label]) => !/Mise en gras/i.test(String(label || '')))[n][1].messages[0].content;
+
+  const lancer = async (generations, extra = {}) => {
+    const file = [...generations];
+    callClaudeWithProgress.mockImplementation(async (...args) => {
+      if (/Mise en gras/i.test(String(args[4] || ''))) return reply({ passages: [] });
+      const next = file.shift();
+      if (next instanceof Error) throw next;
+      return reply(next);
+    });
+    const steps = [];
+    const r = await runQatRewrite({
+      ...baseArgs(SOURCE), depth: 'refonte', onStep: (m) => steps.push(m), ...extra,
+    });
+    return { ...r, steps };
+  };
+
+  test('article rendu TEL QUEL, sans aucune consigne : UNE relance, qui chiffre et cite', async () => {
+    const { article, steps } = await lancer([gen(SOURCE), gen(REECRIT)]);
+    expect(appelsGeneration()).toBe(2);
+    expect(promptDe(1)).toMatch(/LA REFONTE N'A PAS RÉÉCRIT L'ARTICLE/);
+    expect(promptDe(1)).toMatch(/14 phrase\(s\) du corps sur 14 \(100 %\)/);
+    expect(promptDe(1)).toContain(PHRASES[0]);
+    // Aucune consigne n'a été saisie : la reprise ne doit pas en inventer une.
+    expect(promptDe(1)).not.toMatch(/LA CONSIGNE DE L'ÉQUIPE/);
+    expect(article.html).toContain('Pour une toiture couverte');
+    expect(article.constatConsigne).toMatchObject({ cibles: ['corps'], relance: true, relances: 1, retenue: 'reprise' });
+    expect(article.constatConsigne.avant.mesures.corps).toEqual({ phrases: 14, reprises: 14, part: 1 });
+    expect(article.constatConsigne.apres.mesures.corps).toEqual({ phrases: 14, reprises: 0, part: 0 });
+    expect(article.constatConsigne.apres.insuffisantes).toEqual([]);
+    expect(steps.join('\n')).toMatch(/Refonte : 14 phrase\(s\) du corps sur 14 reprises de l'original \(100 %\)/);
+    expect(steps.join('\n')).toMatch(/Après reprise, la refonte réécrit bien le texte/);
+  });
+
+  test('refonte réécrite du premier coup : un seul appel, rien à signaler', async () => {
+    const { article, steps } = await lancer([gen(REECRIT)]);
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatConsigne).toMatchObject({ cibles: ['corps'], relance: false });
+    expect(article.constatConsigne.apres.insuffisantes).toEqual([]);
+    expect(steps.join('\n')).not.toMatch(/Refonte :/);
+  });
+
+  test('JAMAIS plus de deux relances ; l\'article est livré quand même, et le constat le DIT', async () => {
+    const { article, steps } = await lancer([gen(SOURCE), gen(SOURCE), gen(SOURCE)]);
+    expect(appelsGeneration()).toBe(3);
+    expect(article.html).toContain('Le chevron en épicéa');          // non bloquant
+    expect(article.constatConsigne.relances).toBe(2);
+    expect(article.constatConsigne.apres.insuffisantes).toEqual(['corps']);
+    expect(steps.join('\n')).toMatch(/encore trop proche de l'original : corps/);
+  });
+
+  test('une relance MOINS réécrite que la première n\'est pas retenue', async () => {
+    const moitie = corps([...PHRASES.slice(0, 7), ...NEUVES.slice(7)]);   // 50 % : rejetée, mais meilleure
+    const { article } = await lancer([gen(moitie), gen(SOURCE), gen(SOURCE)]);
+    expect(article.html).toContain('Avant le chantier');   // phrase neuve : c'est bien la 1re génération
+    expect(article.constatConsigne.retenue).toBe('premiere');
+    expect(article.constatConsigne.apres.mesures.corps.part).toBe(0.5);
+  });
+
+  test('MAJ CIBLÉE : un texte conservé est NORMAL — aucune mesure du corps, aucune relance', async () => {
+    const { article } = await lancer([gen(SOURCE)], { depth: 'ciblee' });
     expect(appelsGeneration()).toBe(1);
     expect(article.constatConsigne).toBeNull();
+  });
+
+  test('RESTRUCTURATION : le fond se garde, le corps n\'est pas mesuré', async () => {
+    const { article } = await lancer([gen(SOURCE)], { depth: 'restructuration' });
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatConsigne).toBeNull();
+  });
+
+  test('une relance dont l\'APPEL échoue ne fait pas perdre la première génération', async () => {
+    const { article, steps } = await lancer([gen(SOURCE), new Error('overloaded')]);
+    expect(article.html).toContain('Le chevron en épicéa');
+    expect(steps.join('\n')).toMatch(/génération précédente conservée/);
+  });
+
+  test('le budget d\'ÉCHECS d\'une refonte ne grandit pas : 3 réponses illisibles, 3 appels', async () => {
+    // Les deux relances s'ajoutent au budget ; elles ne doivent pas offrir deux
+    // essais de plus à une génération qui échoue (payés pour rien).
+    callClaudeWithProgress.mockResolvedValue({ text: 'Voilà votre article !', usage: {} });
+    await expect(runQatRewrite({ ...baseArgs(SOURCE), depth: 'refonte' }))
+      .rejects.toThrow(/pas produit d'article exploitable après 3 essais/);
+    expect(appelsGeneration()).toBe(3);
+  });
+
+  test('le constat persisté ne porte pas les phrases d\'origine', async () => {
+    const { article } = await lancer([gen(SOURCE), gen(REECRIT)]);
+    expect(JSON.stringify(article.constatConsigne)).not.toContain('Le chevron en épicéa');
+  });
+
+  test('le prompt de REFONTE sépare ce qui se garde de ce qui se réécrit ; celui d\'une MAJ ciblée non', async () => {
+    await lancer([gen(REECRIT)]);
+    const refonte = callClaudeWithProgress.mock.calls[0][1].system.map((b) => b.text).join('\n');
+    expect(refonte).toMatch(/RÉÉCRIRE N'EST PAS RECOPIER/);
+    expect(refonte).toMatch(/c'est la phrase qui les porte qui est neuve/);
+    // L'audit écrit parfois « refonte ciblée : conserver la structure… » : le bloc
+    // dit que cela vaut pour les informations, pas pour le texte.
+    expect(refonte).toMatch(/l'ampleur retenue ici prime/);
+    callClaudeWithProgress.mockClear();
+    await lancer([gen(SOURCE)], { depth: 'ciblee' });
+    const ciblee = callClaudeWithProgress.mock.calls[0][1].system.map((b) => b.text).join('\n');
+    expect(ciblee).not.toMatch(/RÉÉCRIRE N'EST PAS RECOPIER/);
   });
 });
 

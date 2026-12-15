@@ -16,6 +16,29 @@
  * titres ne déclenche jamais de contrôle sur les titres. Une cible niée
  * (« garde les H2 ») n'est jamais contrôlée non plus — sinon on forcerait le
  * modèle à changer ce que l'équipe a demandé de laisser.
+ *
+ * ── UNE REFONTE RÉÉCRIT LE CORPS : CIBLE `corps`, POSÉE PAR L'AMPLEUR ─────────
+ * Seule cible qui ne vient PAS de la consigne : `agentQat.js` l'ajoute dès que
+ * l'ampleur retenue est une refonte totale, consigne ou pas.
+ *
+ * Mesuré en production les 14 et 15/12/2026 sur quatre articles de lot lancés en
+ * « Refonte » avec la consigne « change l'introduction, les H2 et les
+ * paragraphes » — le rédacteur ne voyait « aucune modification ». Chiffres de
+ * `mesurerCibles` sur l'article en ligne et sur le texte rendu :
+ *   • charpentebois (brico dépôt) : 139 phrases du corps sur 160 reprises (87 %),
+ *     2 H2 changés sur 11 ;
+ *   • charpentebois (fermette)    : 117 sur 125 (94 %), introduction à 0,94,
+ *     1 H2 changé sur 9 ;
+ *   • fosseseptique (schéma)      : 28 sur 89 (31 %), introduction à 0,47,
+ *     3 H2 changés sur 6 ;
+ *   • fosseseptique (dissimuler)  : corps bien réécrit (3 %), mais introduction à
+ *     0,61 et 4 H2 changés sur 7.
+ * Les deux premiers avaient déjà été refondus par Tonton trois jours plus tôt :
+ * le modèle relisait son propre texte, n'y trouvait rien à redire et le rendait.
+ * Rien ne le voyait, parce que le contrôle ci-dessus ne tournait QUE pour une MAJ
+ * ciblée, et que rien ne mesurait le corps. Sur les 13 refontes de l'historique
+ * dont l'original est conservé, la médiane est de 1 % de phrases reprises (trois
+ * quarts sous 2 %) : une refonte saine n'approche jamais le seuil.
  */
 
 /**
@@ -33,16 +56,43 @@ export const PART_MIN_TITRES_CHANGES = 0.6;
 /** Un paragraphe plus court n'est ni un chapô ni une introduction (« Suivez … »). */
 const MIN_CARS_PARAGRAPHE = 80;
 
+/** Le corps du texte : cible posée par l'ampleur (refonte), jamais par la consigne. */
+export const CIBLE_CORPS = 'corps';
+/**
+ * Part des phrases du corps au-dessus de laquelle une refonte a recopié l'article
+ * au lieu de le réécrire. Un quart : très au-dessus d'une refonte saine (1 % en
+ * médiane), sous les trois cas signalés où le corps était en cause (31 % à 94 %).
+ */
+export const SEUIL_PART_PHRASES_REPRISES = 0.25;
+/** Au-dessus, une phrase est jugée reprise telle quelle (à un ou deux mots près). */
+export const SEUIL_PHRASE_REPRISE = 0.80;
+/** Une phrase plus courte n'est pas jugée (puce de trois mots, « Voir aussi »). */
+const MIN_MOTS_PHRASE = 6;
+/** Sous ce nombre de phrases, d'un côté ou de l'autre, on ne tranche pas. */
+const MIN_PHRASES_CORPS = 12;
+/** Phrases citées dans la reprise : assez pour montrer le défaut, pas tout l'article. */
+const MAX_EXEMPLES_REPRISE = 8;
+/**
+ * Part des mots d'un bloc portés par ses liens au-dessus de laquelle c'est un
+ * RENVOI (« À lire aussi : … », entrée de sommaire) et non de la prose. La règle 9
+ * impose de reproduire chaque ancre à l'identique : compter ces blocs ferait
+ * reprocher au modèle d'avoir obéi.
+ */
+const PART_ANCRE_RENVOI = 0.6;
+/** Propos rapportés entre guillemets : une citation se reproduit mot pour mot. */
+const CITATION = /[«“"][^»”"]{25,}[»”"]/;
+
 /** Titres qui ne sont pas du contenu rédactionnel : on ne demande pas de les changer. */
 const TITRE_STRUCTUREL = /^(faq|foire aux questions|questions? fr[ée]quentes?|en r[ée]sum[ée]|tl;?\s?dr|sommaire|table des mati[èe]res|conclusion)\b/i;
 
 const sansAccents = (s = '') => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '');
 
-/** Minuscules, sans accents, apostrophes en espaces, sans ponctuation. */
-const motsDe = (s = '') => new Set(
-  sansAccents(s).toLowerCase().replace(/[’'`]/g, ' ').replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/).filter(Boolean),
-);
+/** Minuscules, sans accents, apostrophes en espaces, sans ponctuation — dans l'ordre. */
+const listeMots = (s = '') => sansAccents(s).toLowerCase().replace(/[’'`]/g, ' ')
+  .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+
+/** Les mêmes mots, en ensemble. */
+const motsDe = (s = '') => new Set(listeMots(s));
 
 /** Indice de Jaccard sur les ensembles de mots : 0 = rien en commun, 1 = identique. */
 export const proximite = (a, b) => {
@@ -122,6 +172,88 @@ const chapoEtIntro = (root) => {
   return { chapo: retenus[0] || null, intro: retenus[1] || null };
 };
 
+/**
+ * Coupe un bloc de texte en phrases, après un point, un point d'exclamation ou
+ * d'interrogation SUIVI d'une espace : « NF DTU 64.1 » et « 2,5 m » restent entiers.
+ */
+const decouperEnPhrases = (texte) => {
+  const out = [];
+  const fin = /[.!?…]+\s+/g;
+  let debut = 0;
+  let m;
+  while ((m = fin.exec(texte))) {
+    out.push(texte.slice(debut, m.index + m[0].length).trim());
+    debut = m.index + m[0].length;
+  }
+  const reste = texte.slice(debut).trim();
+  if (reste) out.push(reste);
+  return out;
+};
+
+/**
+ * Les phrases RÉDIGÉES du corps : paragraphes et puces. Sont écartés, parce qu'il
+ * est NORMAL de les retrouver tels quels et que les compter ferait relancer une
+ * refonte qui a bien réécrit son texte — ou pousserait le modèle à déformer ce
+ * qu'il doit garder :
+ *   • tableaux, FAQ en accordéon, blocs de citation, légendes, encarts ;
+ *   • les renvois, faits de leur ancre (`PART_ANCRE_RENVOI`) ;
+ *   • les propos rapportés entre guillemets (`CITATION`).
+ * @returns {Array<{texte:string, mots:string[]}>}
+ */
+const phrasesDuCorps = (root) => {
+  const out = [];
+  root.querySelectorAll('p, li').forEach((el) => {
+    if (el.closest('table, figure, blockquote, details, aside, nav')) return;
+    if (el.querySelector('p, li')) return;   // conteneur : ses enfants sont lus à part
+    const bloc = el.textContent.replace(/\s+/g, ' ').trim();
+    const motsLies = [...el.querySelectorAll('a')]
+      .reduce((n, a) => n + listeMots(a.textContent).length, 0);
+    if (motsLies && motsLies >= PART_ANCRE_RENVOI * listeMots(bloc).length) return;
+    decouperEnPhrases(bloc).forEach((texte) => {
+      if (CITATION.test(texte)) return;
+      const mots = listeMots(texte);
+      if (mots.length >= MIN_MOTS_PHRASE) out.push({ texte, mots });
+    });
+  });
+  return out;
+};
+
+/**
+ * Part des phrases du NOUVEAU texte reprises de l'original : identiques, ou à un
+ * ou deux mots près (`SEUIL_PHRASE_REPRISE`). On part du nouveau texte et non de
+ * l'ancien : une refonte qui ajoute trois sections neuves à un article recopié
+ * reste une refonte qui n'a pas réécrit, et la part doit le dire.
+ * @returns {{phrases:number, reprises:number, part:number, exemples:string[]}|null}
+ *   null quand l'un des deux textes est trop court pour conclure.
+ */
+const mesurerCorps = (o, n) => {
+  const avant = phrasesDuCorps(o);
+  const apres = phrasesDuCorps(n);
+  if (avant.length < MIN_PHRASES_CORPS || apres.length < MIN_PHRASES_CORPS) return null;
+  const exactes = new Set(avant.map((p) => p.mots.join(' ')));
+  const ensembles = avant.map((p) => new Set(p.mots));
+  const reprises = apres.filter((p) => {
+    if (exactes.has(p.mots.join(' '))) return true;
+    const B = new Set(p.mots);
+    return ensembles.some((A) => {
+      // Deux phrases de longueurs trop différentes ne peuvent pas atteindre le seuil.
+      if (A.size < B.size * SEUIL_PHRASE_REPRISE || B.size < A.size * SEUIL_PHRASE_REPRISE) return false;
+      let commun = 0;
+      B.forEach((mot) => { if (A.has(mot)) commun += 1; });
+      return commun / (A.size + B.size - commun) >= SEUIL_PHRASE_REPRISE;
+    });
+  });
+  // Exemples pris à intervalles réguliers : les huit premières phrases reprises
+  // viendraient toutes de l'introduction, et la reprise ne viserait qu'elle.
+  const pas = Math.max(1, Math.ceil(reprises.length / MAX_EXEMPLES_REPRISE));
+  return {
+    phrases: apres.length,
+    reprises: reprises.length,
+    part: reprises.length / apres.length,
+    exemples: reprises.filter((_, i) => i % pas === 0).slice(0, MAX_EXEMPLES_REPRISE).map((p) => p.texte),
+  };
+};
+
 /* ─────────────────────────────────── Mesure ─────────────────────────────────── */
 
 /**
@@ -129,9 +261,10 @@ const chapoEtIntro = (root) => {
  *
  * @returns {{
  *   cibles: string[],
- *   mesures: {chapo?:number, intro?:number, titres?:{eligibles:number, changes:number}},
+ *   mesures: {chapo?:number, intro?:number, titres?:{eligibles:number, changes:number},
+ *             corps?:{phrases:number, reprises:number, part:number}},
  *   insuffisantes: string[],
- *   originaux: {chapo?:string, intro?:string, titres?:string[]},
+ *   originaux: {chapo?:string, intro?:string, titres?:string[], corps?:string[]},
  *   score: number
  * }} `score` : plus il est bas, plus l'article s'éloigne de l'original (sert à
  * choisir entre deux générations).
@@ -169,6 +302,16 @@ export const mesurerCibles = (originalHtml, nouveauHtml, cibles = []) => {
       if (changes / to.length < PART_MIN_TITRES_CHANGES) res.insuffisantes.push('titres');
     }
   }
+
+  if (cibles.includes(CIBLE_CORPS)) {
+    const c = mesurerCorps(o, n);
+    if (c) {                                     // null = trop court : on ne tranche pas
+      res.mesures.corps = { phrases: c.phrases, reprises: c.reprises, part: Number(c.part.toFixed(2)) };
+      res.originaux.corps = c.exemples;
+      res.score += c.part;
+      if (c.part > SEUIL_PART_PHRASES_REPRISES) res.insuffisantes.push(CIBLE_CORPS);
+    }
+  }
   return res;
 };
 
@@ -177,19 +320,49 @@ export const mesurerCibles = (originalHtml, nouveauHtml, cibles = []) => {
 const LIBELLE = { chapo: 'le CHAPÔ', intro: "l'INTRODUCTION", titres: 'les TITRES H2' };
 
 /**
+ * Bloc de relance d'une REFONTE qui a recopié l'article. Il chiffre le défaut,
+ * cite des phrases reprises, et sépare ce qui se garde (faits, liens, médias) de
+ * ce qui se réécrit (les phrases) — sans cette séparation, « reproduis chaque
+ * lien à l'identique » se lit « reproduis la phrase qui le porte ».
+ */
+const repriseCorps = (mesure) => {
+  const { phrases, reprises, part } = mesure.mesures.corps;
+  return `
+
+## ═══ REPRISE — LA REFONTE N'A PAS RÉÉCRIT L'ARTICLE ═══
+La génération précédente a été REJETÉE : l'ampleur retenue est une REFONTE
+TOTALE, et ${reprises} phrase(s) du corps sur ${phrases} (${Math.round(part * 100)} %) sont reprises de
+l'article d'origine, telles quelles ou à un ou deux mots près. Exemples de
+phrases à ne PAS reprendre :
+${(mesure.originaux.corps || []).map((t) => `    « ${t} »`).join('\n')}
+
+Reprends la rédaction et RÉÉCRIS chaque paragraphe : nouvelles phrases, nouvelle
+entrée en matière, nouvelle construction. Tu gardes les FAITS (chiffres,
+normes, dates, noms propres), pas les phrases. Les liens et les médias à
+reproduire gardent leur href, leur texte d'ancre et leur balise : c'est la
+phrase qui les porte qui est neuve. Seule exception : des propos rapportés entre
+guillemets se reproduisent mot pour mot. Que l'article d'origine soit déjà bien
+écrit ou récemment mis à jour ne change rien. Les autres règles restent les mêmes.`;
+};
+
+/**
  * Bloc ajouté au message utilisateur de la relance : il nomme ce qui est resté
  * trop proche, donne le texte d'origine à NE PAS reprendre, et rappelle que le
  * reste de la génération (liens, structure) ne bouge pas.
  */
 export const repriseConsigne = (mesure) => {
-  const lignes = (mesure.insuffisantes || []).map((cle) => {
+  const insuffisantes = mesure.insuffisantes || [];
+  // Les passages NOMMÉS par la consigne et le CORPS d'une refonte n'ont pas la même
+  // origine : deux blocs, pour ne jamais écrire « la consigne demandait » à propos
+  // d'une refonte lancée sans consigne.
+  const lignes = insuffisantes.filter((cle) => cle !== CIBLE_CORPS).map((cle) => {
     if (cle === 'titres') {
       const { eligibles, changes } = mesure.mesures.titres;
       return `- les TITRES H2 : seulement ${changes} titre(s) sur ${eligibles} ont changé. Titres d'origine à ne PAS reprendre :\n${mesure.originaux.titres.map((t) => `    « ${t} »`).join('\n')}`;
     }
     return `- ${LIBELLE[cle]} : trop proche de l'original (${Math.round(mesure.mesures[cle] * 100)} % de mots communs). Texte d'origine à ne PAS reprendre :\n    « ${mesure.originaux[cle]} »`;
   });
-  return `
+  const blocConsigne = lignes.length ? `
 
 ## ═══ REPRISE — LA CONSIGNE DE L'ÉQUIPE N'A PAS ÉTÉ APPLIQUÉE ═══
 La génération précédente a été REJETÉE : la consigne demandait de changer des
@@ -200,5 +373,6 @@ ${lignes.join('\n')}
 Réécrire, ce n'est pas remplacer quelques mots par des synonymes : nouvelle
 formulation, nouvelle accroche, nouvelles phrases, nouvel angle (les faits, les
 chiffres et les liens restent exacts). Le reste de l'article suit les mêmes
-règles qu'avant.`;
+règles qu'avant.` : '';
+  return `${blocConsigne}${insuffisantes.includes(CIBLE_CORPS) ? repriseCorps(mesure) : ''}`;
 };

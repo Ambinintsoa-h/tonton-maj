@@ -1,7 +1,7 @@
 /* eslint-env jest */
 import {
   detecterCibles, mesurerCibles, proximite, repriseConsigne,
-  SEUIL_PROXIMITE_PARAGRAPHE,
+  SEUIL_PROXIMITE_PARAGRAPHE, CIBLE_CORPS, SEUIL_PART_PHRASES_REPRISES,
 } from './consigneCibles';
 
 describe('detecterCibles — ce que la consigne demande de changer', () => {
@@ -129,5 +129,183 @@ describe('repriseConsigne', () => {
     expect(r).toMatch(/les TITRES H2 : seulement 0 titre\(s\) sur 4/);
     expect(r).toContain('Compte et inscription');
     expect(r).not.toMatch(/le CHAPÔ/);   // pas demandé, pas cité
+  });
+});
+
+// ── UNE REFONTE RÉÉCRIT LE CORPS (15/12/2026) ─────────────────────────────────
+// Quatre articles de lot lancés en « Refonte » avec la consigne « change
+// l'introduction, les H2 et les paragraphes » sont arrivés en relecture avec
+// jusqu'à 94 % de phrases reprises de l'original. Le contrôle des cibles ne
+// tournait que pour une MAJ ciblée, et rien ne mesurait le corps.
+describe('cible « corps » — une refonte qui recopie est mesurée', () => {
+  // Quatorze phrases rédigées, réparties en sections : au-dessus du plancher de 12.
+  const PHRASES = [
+    'Le chevron en épicéa traité classe 2 reste la pièce de base des charpentes couvertes.',
+    'Sa section standard mesure 75 par 63 millimètres pour une longueur de 4 mètres.',
+    'Le traitement autoclave protège le bois contre les champignons et les insectes xylophages.',
+    'La norme NF DTU 31.1 encadre la mise en œuvre des charpentes en bois massif.',
+    'Un entraxe de 60 centimètres convient à la plupart des couvertures en tuiles mécaniques.',
+    'Le douglas offre une meilleure tenue naturelle en extérieur que le sapin du Nord.',
+    'Les magasins de bricolage vendent surtout des sections courantes en longueur de 3 ou 4 mètres.',
+    'Un bois stocké à plat et sous abri conserve sa rectitude jusqu’à la pose.',
+    'Le marquage CE atteste que le classement mécanique a été contrôlé en scierie.',
+    'Une charpente sous-dimensionnée fléchit sous le poids de la neige et de la couverture.',
+    'Les sabots métalliques fixent solidement chaque chevron sur la panne sablière.',
+    'La certification PEFC garantit une gestion durable de la forêt d’origine.',
+    'Le prix au mètre linéaire varie selon l’essence, la section et le traitement.',
+    'Un devis détaillé évite les mauvaises surprises au moment de passer en caisse.',
+  ];
+  const article = (phrases) => `<p>${phrases.slice(0, 2).join(' ')}</p>`
+    + `<h2>Essences</h2><p>${phrases.slice(2, 6).join(' ')}</p>`
+    + `<h2>Pose</h2><p>${phrases.slice(6, 10).join(' ')}</p><ul><li>${phrases[10]}</li><li>${phrases[11]}</li></ul>`
+    + `<h2>Budget</h2><p>${phrases.slice(12).join(' ')}</p>`;
+  const SOURCE_LONGUE = article(PHRASES);
+  const NEUVES = [
+    'Pour une toiture couverte, l’épicéa de classe 2 s’impose comme le choix le plus courant.',
+    'On le trouve le plus souvent en barres de quatre mètres, au format 75 x 63.',
+    'Passé en autoclave, il résiste aux moisissures comme aux larves qui creusent le bois.',
+    'Sa pose obéit au NF DTU 31.1, le texte de référence du bois massif en charpente.',
+    'Sous des tuiles mécaniques, soixante centimètres d’écart entre deux pièces suffisent.',
+    'Dehors, mieux vaut du douglas : il vieillit bien sans traitement lourd.',
+    'En grande surface, l’offre se limite aux formats que tout le monde achète.',
+    'Avant le chantier, rangez les pièces bien à plat, au sec, pour qu’elles restent droites.',
+    'Cherchez l’étiquette CE : elle prouve qu’un tri mécanique a eu lieu à la scierie.',
+    'Trop fine, une pièce plie dès que la neige s’ajoute au poids des tuiles.',
+    'Sur la sablière, un sabot en acier tient chaque pièce bien mieux qu’un simple clou.',
+    'Le logo PEFC signale un bois issu d’une forêt exploitée avec mesure.',
+    'Essence, section, traitement : trois critères qui font bouger le tarif au mètre.',
+    'Demandez un chiffrage ligne par ligne avant de charger le chariot.',
+  ];
+  const REECRITE = article(NEUVES);
+
+  test('un article rendu TEL QUEL échoue : 100 % de phrases reprises', () => {
+    const m = mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toEqual({ phrases: 14, reprises: 14, part: 1 });
+    expect(m.insuffisantes).toEqual([CIBLE_CORPS]);
+  });
+
+  test('un article réellement réécrit passe : aucune phrase reprise', () => {
+    const m = mesurerCibles(SOURCE_LONGUE, REECRITE, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toEqual({ phrases: 14, reprises: 0, part: 0 });
+    expect(m.insuffisantes).toEqual([]);
+  });
+
+  test('une phrase retouchée d\'un seul mot compte comme reprise', () => {
+    // Le cas réel : « …des pollutions sanitaires » devenu « …des risques sanitaires ».
+    const retouche = SOURCE_LONGUE.replace('fixent solidement chaque chevron', 'maintiennent solidement chaque chevron');
+    expect(mesurerCibles(SOURCE_LONGUE, retouche, [CIBLE_CORPS]).mesures.corps.reprises).toBe(14);
+  });
+
+  test('le seuil : un quart de phrases reprises passe, au-delà c\'est rejeté', () => {
+    // 3 sur 14 (21 %) : sous le seuil. 5 sur 14 (36 %) : au-dessus.
+    const trois = article([...PHRASES.slice(0, 3), ...NEUVES.slice(3)]);
+    const cinq = article([...PHRASES.slice(0, 5), ...NEUVES.slice(5)]);
+    const mTrois = mesurerCibles(SOURCE_LONGUE, trois, [CIBLE_CORPS]);
+    const mCinq = mesurerCibles(SOURCE_LONGUE, cinq, [CIBLE_CORPS]);
+    expect(mTrois.mesures.corps.part).toBeLessThanOrEqual(SEUIL_PART_PHRASES_REPRISES);
+    expect(mTrois.insuffisantes).toEqual([]);
+    expect(mCinq.mesures.corps.part).toBeGreaterThan(SEUIL_PART_PHRASES_REPRISES);
+    expect(mCinq.insuffisantes).toEqual([CIBLE_CORPS]);
+  });
+
+  test('des sections NEUVES ajoutées à un article recopié ne le sauvent pas', () => {
+    // La part se calcule sur le NOUVEAU texte : 14 reprises sur 20 phrases = 70 %.
+    const gonfle = `${SOURCE_LONGUE}<h2>Nouveau</h2><p>${NEUVES.slice(0, 6).join(' ')}</p>`;
+    const m = mesurerCibles(SOURCE_LONGUE, gonfle, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toEqual({ phrases: 20, reprises: 14, part: 0.7 });
+    expect(m.insuffisantes).toEqual([CIBLE_CORPS]);
+  });
+
+  test('tableau, FAQ en accordéon, citation et légende ne sont pas de la prose recopiée', () => {
+    const horsProse = `<table><tr><td>${PHRASES[0]}</td></tr></table>`
+      + `<details><summary>Question</summary><p>${PHRASES[1]}</p></details>`
+      + `<blockquote><p>${PHRASES[2]}</p></blockquote>`
+      + `<figure><img src="a.jpg" alt=""><figcaption><p>${PHRASES[3]}</p></figcaption></figure>`;
+    const m = mesurerCibles(SOURCE_LONGUE, `${REECRITE}${horsProse}`, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toEqual({ phrases: 14, reprises: 0, part: 0 });
+  });
+
+  test('un renvoi fait de son ancre n\'est pas de la prose : la règle 9 impose de le reproduire', () => {
+    // Encart « À lire aussi » et sommaire : repris tels quels, et c'est voulu.
+    const renvois = '<p>À lire aussi : <a href="/prix">prix du mètre cube de bois de charpente</a>.</p>'
+      + '<ul><li><a href="#essences">Les essences de bois disponibles en magasin de bricolage</a></li></ul>';
+    const m = mesurerCibles(`${SOURCE_LONGUE}${renvois}`, `${REECRITE}${renvois}`, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toEqual({ phrases: 14, reprises: 0, part: 0 });
+  });
+
+  test('une phrase qui porte un lien parmi d\'autres mots reste de la prose', () => {
+    const avecLien = SOURCE_LONGUE.replace('le classement mécanique', '<a href="/classement">le classement mécanique</a>');
+    const m = mesurerCibles(avecLien, avecLien, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toEqual({ phrases: 14, reprises: 14, part: 1 });
+  });
+
+  test('des propos rapportés entre guillemets ne sont jamais comptés', () => {
+    // Sans cette exception, la relance pousserait le modèle à déformer une citation.
+    const propos = '<p>Le charpentier résume : « Un bois mal séché finit toujours par travailler une fois posé sous la couverture ».</p>';
+    const m = mesurerCibles(`${SOURCE_LONGUE}${propos}`, `${REECRITE}${propos}`, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toEqual({ phrases: 14, reprises: 0, part: 0 });
+  });
+
+  test('un point décimal ne coupe pas la phrase (« NF DTU 31.1 »)', () => {
+    const m = mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, [CIBLE_CORPS]);
+    expect(m.originaux.corps.join('\n')).not.toMatch(/31\.$/m);
+    expect(m.mesures.corps.phrases).toBe(14);   // 14 phrases, pas 15
+  });
+
+  test('article trop court pour conclure : on ne tranche pas', () => {
+    const court = `<p>${PHRASES.slice(0, 5).join(' ')}</p>`;
+    const m = mesurerCibles(court, court, [CIBLE_CORPS]);
+    expect(m.mesures.corps).toBeUndefined();
+    expect(m.insuffisantes).toEqual([]);
+  });
+
+  test('sans la cible, le corps n\'est jamais mesuré (une MAJ ciblée garde son texte)', () => {
+    const m = mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, ['titres']);
+    expect(m.mesures.corps).toBeUndefined();
+    expect(m.insuffisantes).not.toContain(CIBLE_CORPS);
+  });
+
+  test('la consigne ne pose JAMAIS la cible « corps » : c\'est l\'ampleur qui la pose', () => {
+    // La consigne réelle des quatre articles. « les paragraphes » n'y est pas lu
+    // comme une cible : sur une MAJ ciblée, « ajoute un paragraphe » ferait sinon
+    // réécrire tout l'article.
+    expect(detecterCibles('Changes l\'introduction, les H2 et les paragraphes')).toEqual(['titres', 'intro']);
+    expect(detecterCibles('Ajoute un paragraphe sur les aides')).not.toContain(CIBLE_CORPS);
+  });
+
+  test('le score départage deux générations : la plus réécrite a le score le plus bas', () => {
+    const moitie = article([...PHRASES.slice(0, 7), ...NEUVES.slice(7)]);
+    expect(mesurerCibles(SOURCE_LONGUE, moitie, [CIBLE_CORPS]).score)
+      .toBeLessThan(mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, [CIBLE_CORPS]).score);
+  });
+
+  describe('repriseConsigne — le bloc de relance d\'une refonte', () => {
+    test('corps seul : le défaut est chiffré, des phrases sont citées, la consigne n\'est pas invoquée', () => {
+      const r = repriseConsigne(mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, [CIBLE_CORPS]));
+      expect(r).toMatch(/LA REFONTE N'A PAS RÉÉCRIT L'ARTICLE/);
+      expect(r).toMatch(/14 phrase\(s\) du corps sur 14 \(100 %\)/);
+      expect(r).toContain(PHRASES[0]);
+      // Ce qui se garde est séparé de ce qui se réécrit : sans cette phrase,
+      // « reproduis chaque lien à l'identique » se lit « reproduis sa phrase ».
+      expect(r).toMatch(/c'est la\s+phrase qui les porte qui est neuve/);
+      expect(r).not.toMatch(/LA CONSIGNE DE L'ÉQUIPE/);
+    });
+
+    test('les exemples sont bornés et pris dans tout l\'article, pas seulement au début', () => {
+      const m = mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, [CIBLE_CORPS]);
+      expect(m.originaux.corps.length).toBeLessThanOrEqual(8);
+      expect(m.originaux.corps).toContain(PHRASES[12]);   // une phrase de la DERNIÈRE section
+    });
+
+    test('consigne ET corps : les deux blocs, chacun sous son propre titre', () => {
+      const r = repriseConsigne(mesurerCibles(SOURCE_LONGUE, SOURCE_LONGUE, ['titres', CIBLE_CORPS]));
+      expect(r).toMatch(/LA CONSIGNE DE L'ÉQUIPE N'A PAS ÉTÉ APPLIQUÉE/);
+      expect(r).toMatch(/les TITRES H2 : seulement 0 titre\(s\) sur 3/);
+      expect(r).toMatch(/LA REFONTE N'A PAS RÉÉCRIT L'ARTICLE/);
+    });
+
+    test('rien d\'insuffisant : aucun bloc', () => {
+      expect(repriseConsigne(mesurerCibles(SOURCE_LONGUE, REECRITE, [CIBLE_CORPS]))).toBe('');
+    });
   });
 });
