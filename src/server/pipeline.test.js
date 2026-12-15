@@ -198,6 +198,92 @@ describe('runArticlePipeline — chemin complet', () => {
       expect(typeof args.instruction).toBe('string');
       expect(args.instruction.trim().length).toBeGreaterThan(0);
     });
+
+    // ── EXCEPTION : « REFONTE » CHOISIE SUR LA LIGNE + CONSIGNE (15/12/2026) ──
+    // Décision d'Andrianina. Quatre articles lancés en « Refonte » avec la consigne
+    // « change l'introduction, les H2 et les paragraphes » sont revenus quasi
+    // identiques à l'original (règle 13) : la consigne réduisait l'audit au minimum
+    // d'une MAJ simple, et une refonte n'avait plus rien pour savoir QUOI refaire.
+    // Les actions prioritaires partent donc aussi — sur un CHOIX explicite de la
+    // ligne seulement, et sans rien changer au reste du minimum.
+    describe('ligne « Refonte » avec consigne : les actions prioritaires de l\'audit partent aussi', () => {
+      const CONSIGNE = 'Change l\'introduction, les H2 et les paragraphes';
+      const AUDIT_ACTIONS = {
+        ampleur: { decision: 'refonte_totale' },
+        scores: { global: 4 },
+        priority_actions: [
+          { priority: 'P1', action: 'Ajouter une section sur le dimensionnement' },
+          { priority: 'P1', action: 'Densifier jusqu\'à 2 500 mots' },
+          { priority: 'P2', action: 'Ajouter un bloc auteur' },
+        ],
+      };
+      const MINIMUM = {
+        a_supprimer: false, sources_check: false, recent_context: true, priority_actions: [],
+        seo_geo_gaps: false, eeat_recommendations: false, strategic_recommendation: false, tldr: false,
+      };
+      beforeEach(() => {
+        runQatAudit.mockResolvedValue({ audit: AUDIT_ACTIONS, tokenUsage: usage(1000, 500, 'audit_qat') });
+      });
+
+      test('les actions P1 sont cochées ; le reste du minimum ne bouge pas', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE });
+        expect(runQatRewrite.mock.calls[0][0].auditSelection).toEqual({ ...MINIMUM, priority_actions: ['P1'] });
+      });
+
+      test('la consigne reste le FIL CONDUCTEUR : elle remplace toujours les directives rédigées', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE });
+        const args = runQatRewrite.mock.calls[0][0];
+        expect(args.instruction).toBe(CONSIGNE);
+        expect(args.consigneFilConducteur).toBe(true);
+        expect(args.depth).toBe('refonte');
+      });
+
+      test('la sélection ENREGISTRÉE est celle qui a été envoyée', async () => {
+        // La phase 2 et le filet de publication relisent le qatBrief (règle 12).
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE });
+        const [, payload] = http.post.mock.calls.find(([url]) => url === '/data/articles');
+        expect(payload.qatBrief.auditSelection).toEqual({ ...MINIMUM, priority_actions: ['P1'] });
+      });
+
+      test('c\'est dit dans le journal du lot, avec le nombre d\'actions réellement transmises', async () => {
+        const onStep = jest.fn();
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE, onStep });
+        // Deux P1 sur trois actions : la P2 ne part pas, elle n'est pas comptée.
+        expect(onStep).toHaveBeenCalledWith(expect.stringMatching(/Refonte avec consigne : 2 action\(s\) prioritaire\(s\)/));
+      });
+
+      test('audit sans action P1 : rien n\'est annoncé', async () => {
+        runQatAudit.mockResolvedValue({
+          audit: { ...AUDIT_ACTIONS, priority_actions: [{ priority: 'P2', action: 'Ajouter un bloc auteur' }] },
+          tokenUsage: usage(1000, 500, 'audit_qat'),
+        });
+        const onStep = jest.fn();
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE, onStep });
+        expect(onStep).not.toHaveBeenCalledWith(expect.stringMatching(/Refonte avec consigne/));
+      });
+
+      test('ligne « Selon l\'audit » dont l\'audit conclut à une refonte : le minimum, comme avant', async () => {
+        // L'exception vaut pour un CHOIX explicite de la ligne, pas pour toute refonte.
+        await runArticlePipeline({ ...baseInput(), majType: 'maj', instruction: CONSIGNE });
+        const args = runQatRewrite.mock.calls[0][0];
+        expect(args.depth).toBe('refonte');
+        expect(args.auditSelection).toEqual(MINIMUM);
+      });
+
+      test('ligne « MAJ ciblée » avec consigne : le minimum, comme avant', async () => {
+        const onStep = jest.fn();
+        await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE, onStep });
+        expect(runQatRewrite.mock.calls[0][0].auditSelection).toEqual(MINIMUM);
+        expect(onStep).not.toHaveBeenCalledWith(expect.stringMatching(/Refonte avec consigne/));
+      });
+
+      test('ligne « Refonte » SANS consigne : la sélection d\'une refonte, comme avant', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte' });
+        const args = runQatRewrite.mock.calls[0][0];
+        expect(args.consigneFilConducteur).toBe(false);
+        expect(args.auditSelection).toMatchObject({ a_supprimer: true, sources_check: true, priority_actions: ['P1'] });
+      });
+    });
   });
 
   // ── AMPLEUR : le choix « Refonte » de la ligne du lot ──────────────────────

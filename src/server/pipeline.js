@@ -354,10 +354,35 @@ const runArticlePipeline = async (input) => {
   // décide pas de ciblée ou de refonte.
   // Sans consigne, rien ne change : sélection d'après l'ampleur, directives
   // rédigées par `buildGenerationPrompt`.
+  //
+  // ── EXCEPTION : « REFONTE » CHOISIE SUR LA LIGNE + CONSIGNE ─────────────────
+  // Décision d'Andrianina, 15/12/2026. Sur une ligne dont le menu impose la
+  // refonte, les actions prioritaires de l'audit (P1, comme une refonte sans
+  // consigne) partent AUSSI. Le point 2 ci-dessus les écartait comme
+  // « concurrentes de la consigne » : vrai pour une MAJ ciblée, mais une refonte
+  // menée par une consigne courte (« change l'introduction, les H2 et les
+  // paragraphes ») n'avait alors plus rien pour savoir QUOI refaire — quatre
+  // articles sont revenus quasi identiques à l'original (règle 13).
+  //   • Le reste du minimum ne bouge pas : le factuel reste écarté (et confirmé à
+  //     la publication), les écarts SEO/GEO et le TL;DR aussi — une refonte sans
+  //     consigne ne les envoie pas davantage.
+  //   • `majType`, pas `scope` : une ligne « Selon l'audit » dont l'audit conclut
+  //     à une refonte garde le minimum. L'exception vaut pour un CHOIX explicite.
+  //   • La consigne reste le fil conducteur : elle remplace toujours les
+  //     directives rédigées, et prime sur une action qui la contredit (l'en-tête
+  //     de l'audit le dit au modèle, voir `enteteAudit` dans agentQat.js).
   const consigne = String(instruction || '').trim();
-  const auditSelection = consigne
-    ? defaultAuditSelection(SCOPE_SIMPLE)
-    : defaultAuditSelection(scope);
+  const auditSelection = !consigne
+    ? defaultAuditSelection(scope)
+    : majType === 'refonte'
+      ? { ...defaultAuditSelection(SCOPE_SIMPLE), priority_actions: defaultAuditSelection(SCOPE_REFONTE).priority_actions }
+      : defaultAuditSelection(SCOPE_SIMPLE);
+  if (consigne && majType === 'refonte') {
+    const retenues = auditSelection.priority_actions;
+    const nombre = (Array.isArray(auditJson.priority_actions) ? auditJson.priority_actions : [])
+      .filter((a) => retenues.includes(a && a.priority)).length;
+    if (nombre) onStep(`Refonte avec consigne : ${nombre} action(s) prioritaire(s) de l'audit transmise(s) en complément.`);
+  }
   const finalInstruction = consigne || buildGenerationPrompt({
     audit: auditJson, scope, targetKeyword, selection: auditSelection,
   });

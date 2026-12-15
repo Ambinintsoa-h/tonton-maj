@@ -39,7 +39,7 @@ import { couperInstruction } from '../utils/generationPrompt';
 // Le filtrage de l'audit par les cases de la phase 2 vit dans UN SEUL module,
 // partagé avec le textarea (utils/generationPrompt.js). Deux filtres, ce serait
 // deux sélections divergentes — donc une case décochée qui part quand même.
-import { filterAuditBySelection, isSelectionEmpty } from '../utils/auditSelection';
+import { filterAuditBySelection, isSelectionEmpty, selectedPriorities } from '../utils/auditSelection';
 // FAQ — la CONSIGNE tenue en dur ci-dessous et la MESURE d'après génération
 // lisent les mêmes bornes, depuis le module qui porte déjà TOUTES les
 // heuristiques FAQ du projet (éditeur, moveFaqToEnd, normalisation accordéon).
@@ -1293,9 +1293,24 @@ ${imageBody}`
   // (données périmées ou fausses, standards d'une MAJ). Sans cette inversion, le
   // modèle lisait « elles pilotent la réécriture » juste sous une consigne censée
   // mener : deux chefs, et l'audit — plus long, plus détaillé — l'emportait.
+  //
+  // ACTIONS PRIORITAIRES TRANSMISES SOUS UNE CONSIGNE (15/12/2026). Une ligne de
+  // lot « Refonte » avec consigne envoie désormais les actions P1 (pipeline.js).
+  // Les envoyer sous « n'en retiens que le NÉCESSAIRE […] une conclusion qui dilue
+  // la consigne ne s'applique pas » aurait été les transmettre pour rien : le
+  // modèle les aurait écartées comme non nécessaires. L'en-tête dit donc ce qui
+  // est réellement en dessous. Il ne change QUE si des actions partent vraiment —
+  // une sélection sans action, ou un audit sans action de cette priorité, garde
+  // le texte d'avant, à l'octet près.
+  const actionsTransmises = consigneFilConducteur && !!auditSelection
+    && (Array.isArray(audit?.priority_actions) ? audit.priority_actions : [])
+      .some((a) => selectedPriorities(auditSelection).includes(a?.priority));
   const enteteAudit = consigneFilConducteur
-    ? `## CONCLUSIONS DE L'AUDIT — COMPLÉMENTAIRES (la consigne de l'équipe mène)
-N'en retiens que le NÉCESSAIRE : les données périmées ou fausses à corriger et les standards d'une mise à jour. Une conclusion qui contredit la consigne, ou la dilue, ne s'applique pas.`
+    ? (actionsTransmises
+      ? `## CONCLUSIONS DE L'AUDIT — COMPLÉMENTAIRES (la consigne de l'équipe mène)
+La consigne mène, l'audit complète. Applique AUSSI les actions prioritaires listées ci-dessous (priority_actions) : l'équipe a choisi de les transmettre pour cette refonte. Corrige les données périmées ou fausses et tiens les standards d'une mise à jour. Seule une conclusion qui CONTREDIT la consigne ne s'applique pas.`
+      : `## CONCLUSIONS DE L'AUDIT — COMPLÉMENTAIRES (la consigne de l'équipe mène)
+N'en retiens que le NÉCESSAIRE : les données périmées ou fausses à corriger et les standards d'une mise à jour. Une conclusion qui contredit la consigne, ou la dilue, ne s'applique pas.`)
     : '## CONCLUSIONS DE L\'AUDIT (elles pilotent la réécriture)';
 
   // ── Sources cherchées POUR LA CONSIGNE, placées en tête ────────────────────
