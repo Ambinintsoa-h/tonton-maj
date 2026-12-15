@@ -187,6 +187,46 @@ describe('appliquerReecriture — le code vérifie, puis pose ou refuse', () => 
   });
 });
 
+// Relevé au premier lot en production : « font le charme de La fermette
+// industrielle » — une ancre qui ouvrait sa phrase, replacée au milieu avec sa
+// majuscule. Le code remet l'ancre à l'identique : il refuse donc le paragraphe.
+describe('la casse d\'une ancre fixe sa place dans la phrase', () => {
+  const TITRE = '<a href="/fermette-industrielle/">La fermette industrielle</a>';
+  const html = CALQUE.replace(`<p>${PHRASES.slice(12).join(' ')}</p>`,
+    `<p>${PHRASES[12]} ${TITRE} réduit ce prix au mètre linéaire selon l’essence, la section et le traitement.</p>`);
+  const origine = ORIGINE.replace(`<p>${PHRASES.slice(12).join(' ')}</p>`,
+    `<p>${PHRASES[12]} La fermette industrielle réduit ce prix au mètre linéaire selon l’essence, la section et le traitement.</p>`);
+  const rendre = (texte) => {
+    const prep = preparerReecriture(origine, html);
+    const it = prep.items[prep.items.length - 1];
+    expect(it.texte).toContain('[[1|La fermette industrielle]] réduit');
+    return { ...appliquerReecriture(prep, [{ id: it.id, texte }]), out: prep.root.innerHTML };
+  };
+
+  test('ancre à majuscule replacée au MILIEU d\'une phrase : refusé', () => {
+    const r = rendre('Essence, section, traitement : trois critères font bouger le tarif. Un chantier bien préparé tire parti de [[1|La fermette industrielle]] pour alléger la facture finale.');
+    expect(r.rejetes).toEqual([{ id: expect.any(Number), motif: 'ancre', texte: expect.any(String) }]);
+    expect(r.out).toBe(html);
+  });
+
+  test('la même ancre gardée EN TÊTE de phrase : posé, lien à l\'identique', () => {
+    const r = rendre('Essence, section, traitement : trois critères font bouger le tarif. [[1|La fermette industrielle]] allège la facture finale d’un chantier bien préparé.');
+    expect(r.rejetes).toEqual([]);
+    expect(r.out).toContain(`${TITRE} allège la facture finale`);
+  });
+
+  test('ancre à MINUSCULE placée en tête de phrase : refusé', () => {
+    const r = seul(4, '[[1|sabots métalliques]] et sablière vont ensemble : chaque pièce tient mieux qu’avec un simple clou. Le logo PEFC signale un bois issu d’une forêt exploitée avec mesure.');
+    expect(r.rejetes).toEqual([{ id: 4, motif: 'ancre', texte: expect.any(String) }]);
+    expect(MOTIFS.ancre).toEqual(expect.any(String));
+  });
+
+  test('le prompt le dit', () => {
+    expect(promptReecriture(preparerReecriture(ORIGINE, CALQUE).items))
+      .toMatch(/un jeton dont l'ancre commence par une majuscule reste en tête de phrase, un jeton à minuscule n'ouvre jamais une phrase/);
+  });
+});
+
 describe('invariantsTenus — le filet global', () => {
   test('un lien retiré, modifié ou déplacé, un titre changé : rompu', () => {
     expect(invariantsTenus(CALQUE, CALQUE)).toBe(true);
