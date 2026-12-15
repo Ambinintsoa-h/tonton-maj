@@ -634,23 +634,46 @@ elle ne la limite pas aux passages qu'elle nomme.`,
  * voit ce que le modèle dit avoir fait, demande par demande.
  * Aucun appel de plus : c'est du texte dans le message de la rédaction.
  *
+ * LES INSTRUCTIONS TIRÉES DE LA CONSIGNE (`detail`, 15/12/2026). Quand la lecture
+ * de la consigne a réussi (`consignePlan.js`), ses instructions numérotées sont
+ * écrites ici, sous le texte du rédacteur : le modèle n'a plus à la découper
+ * lui-même. La consigne reste l'autorité — c'est dit — et sans `detail` le bloc
+ * est celui d'avant, à l'octet près.
+ *
  * @param {string} consigne texte saisi sur la ligne (déjà borné par l'appelant)
  * @param {'ciblee'|'refonte'|'restructuration'|string} [depth] ampleur retenue
+ * @param {string} [detail] instructions numérotées (`blocInstructions`), ou ''
  * @returns {string} '' quand il n'y a pas de consigne
  */
-export const rappelConsigne = (consigne = '', depth = '') => {
+export const rappelConsigne = (consigne = '', depth = '', detail = '') => {
   const texte = String(consigne || '').trim();
   if (!texte) return '';
   // `hasOwnProperty`, pas un simple accès : `{…}['constructor']` rend une FONCTION.
   const portee = Object.prototype.hasOwnProperty.call(PORTEE_CONSIGNE, depth) ? `\n${PORTEE_CONSIGNE[depth]}` : '';
+  const instructions = String(detail || '').trim();
+  const execution = instructions
+    ? `Un rédacteur a écrit cette consigne pour CET article : c'est ce qu'il vérifiera
+en premier. Elle a été lue à la lumière de l'article : les instructions numérotées
+ci-dessous en sont le détail. Exécute CHACUNE. En faire une ne dispense pas des
+autres. En cas d'écart entre une instruction et la consigne, la consigne l'emporte.
+${instructions}
+`
+    : `Un rédacteur a écrit cette consigne pour CET article : c'est ce qu'il vérifiera
+en premier. Découpe-la en demandes — une par verbe — et exécute CHACUNE. En
+faire une ne dispense pas des autres.`;
+  const compteRendu = instructions
+    ? `Dans notes_redaction, commence par une ligne « Consigne : » qui dit, numéro par
+numéro, ce que tu as fait (par exemple : 1. H2 ajouté « … »). Une instruction que
+tu n'as pas pu exécuter y est dite, avec la raison.`
+    : `Dans notes_redaction, commence par une ligne « Consigne : » qui dit, demande par
+demande, ce que tu as fait (par exemple : H2 ajouté « … »). Une demande que tu
+n'as pas pu exécuter y est dite, avec la raison.`;
   return `
 
 ## ═══ CONSIGNE DE L'ÉQUIPE — À EXÉCUTER DEMANDE PAR DEMANDE ═══
 ${texte}
 
-Un rédacteur a écrit cette consigne pour CET article : c'est ce qu'il vérifiera
-en premier. Découpe-la en demandes — une par verbe — et exécute CHACUNE. En
-faire une ne dispense pas des autres.
+${execution}
 - AJOUTER (un H2, une section, un paragraphe, un tableau…) : l'élément est NEUF et
   vient EN PLUS de ceux de l'article d'origine. Renommer ou réécrire un élément
   existant n'est pas un ajout.
@@ -659,7 +682,5 @@ faire une ne dispense pas des autres.
 - RETIRER, ENLEVER (une information périmée, un passage…) : cela disparaît de
   l'article, partout où cela figure.${portee}
 Seul le verrou des liens passe avant elle.
-Dans notes_redaction, commence par une ligne « Consigne : » qui dit, demande par
-demande, ce que tu as fait (par exemple : H2 ajouté « … »). Une demande que tu
-n'as pas pu exécuter y est dite, avec la raison.`;
+${compteRendu}`;
 };

@@ -29,6 +29,7 @@ import { MAX_INSTRUCTION_CHARS } from '../../utils/generationPrompt';
 import { MOTS_MAX_PHRASE, MAX_H2_AVEC_MOT_CLE } from '../../utils/stylePatterns';
 import { FAQ_MIN_QUESTIONS, FAQ_MAX_QUESTIONS } from '../../utils/faq';
 import { CIBLE_CORPS, CIBLE_AJOUT } from '../../utils/consigneCibles';
+import { ligneInstruction } from '../../utils/consignePlan';
 import InternalLinksField from './InternalLinksField';
 import AuditChecklist from './AuditChecklist';
 import { LANGUES } from '../../utils/langues';
@@ -159,6 +160,9 @@ export default function PhaseGeneration({
   // que les mesures à zéro ci-dessus). Sans cette ligne, le rédacteur croirait
   // « l'introduction a changé » alors qu'elle n'est que reformulée à la marge.
   const cc = qatArticle?.constatConsigne;
+  // La consigne de la ligne de lot, telle que Tonton l'a lue (voir le bloc en bas).
+  const planConsigne = qatArticle?.planConsigne && qatArticle.planConsigne.consigne ? qatArticle.planConsigne : null;
+  const instructionsConsigne = Array.isArray(planConsigne?.instructions) ? planConsigne.instructions.filter((i) => i && i.quoi) : [];
   // `corps` n'est pas une cible de la consigne : c'est l'ampleur (refonte) qui la
   // pose. Elle a sa propre ligne ci-dessous — écrire « la consigne demandait » à
   // propos d'une refonte lancée sans consigne serait faux.
@@ -601,6 +605,49 @@ export default function PhaseGeneration({
           )}
         </span>
       </label>
+
+      {/* CE QUE TONTON A COMPRIS DE LA CONSIGNE DE LA LIGNE (15/12/2026).
+          La consigne d'un lot est lue par l'IA, article en main, et transformée en
+          instructions avant l'audit ; le code y ajoute la part de l'audit (« 3
+          actions pour 7 instructions »). Le rédacteur n'a pas saisi ces
+          instructions : il doit pouvoir les LIRE, sinon un texte a été réécrit en
+          son nom sur des demandes qu'il n'a jamais vues. Affiché aussi quand la
+          lecture a échoué — « la consigne est partie telle quelle » est une
+          information, pas un silence. */}
+      {dejaGenere && !generating && planConsigne && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-1">
+          <p className="text-xs font-semibold text-indigo-900">Consigne de la ligne — ce que Tonton en a compris</p>
+          <p className="text-[11px] text-indigo-900/80 italic">« {planConsigne.consigne} »</p>
+          {instructionsConsigne.length > 0 ? (
+            <ol className="list-decimal pl-5 space-y-0.5">
+              {instructionsConsigne.map((i, n) => (
+                // eslint-disable-next-line react/no-array-index-key
+                <li key={n} className="text-[11px] text-gray-700">{ligneInstruction(i)}</li>
+              ))}
+            </ol>
+          ) : (
+            <p className="text-[11px] text-amber-800">
+              La lecture de la consigne n&apos;a rien rendu d&apos;exploitable
+              {planConsigne.rapport?.echec ? ` (${planConsigne.rapport.echec})` : ''} :
+              la consigne est partie telle quelle à la rédaction.
+            </p>
+          )}
+          {planConsigne.audit && (
+            <p className="text-[11px] text-gray-700">
+              Audit en complément : {planConsigne.audit.actions.length} action(s) sur {planConsigne.audit.total}
+              {planConsigne.audit.actions.length > 0
+                ? ` — ${planConsigne.audit.actions.map((a) => `« ${a.texte} »`).join(' ; ')}.`
+                : '.'}
+            </p>
+          )}
+          {instructionsConsigne.length > 0 && (
+            <p className="text-[10px] text-gray-400">
+              Instructions écrites par l&apos;IA à partir de la consigne, puis transmises à la rédaction.
+              À vérifier : elles ne doivent rien demander que la consigne ne demande pas.
+            </p>
+          )}
+        </div>
+      )}
 
       {dejaGenere && !generating && (constats.length > 0) && (
         <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3 space-y-1">

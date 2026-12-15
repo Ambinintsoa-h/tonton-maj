@@ -23,6 +23,7 @@ import { runBoldPass } from './agentBold';
 import { detecterCibles, mesurerCibles, repriseConsigne, consigneRefonte, rappelConsigne, MAX_RELANCES_CONSIGNE, CIBLE_CORPS, CIBLE_AJOUT } from '../utils/consigneCibles';
 import { consignePersonnes, retirerSignaturesInventees } from '../utils/signatureAuteur';
 import { runReecritureCiblee } from './agentReecriture';
+import { ciblesDuPlan, blocInstructions } from '../utils/consignePlan';
 import {
   detecterExclusionSaisons, verifierCitations, repriseExclusion, promptJugeExclusion, MAX_RELANCES_EXCLUSION,
 } from '../utils/consigneExclusion';
@@ -1053,6 +1054,10 @@ export const runQatRewrite = async ({
   // prompts de l'écran interactif — où l'instruction est le texte pré-rempli à
   // partir de l'audit puis retouché — restent identiques à l'octet près.
   consigneFilConducteur = false,
+  // INSTRUCTIONS TIRÉES DE LA CONSIGNE (15/12/2026, `consignePlan.js`) : la consigne
+  // de la ligne, lue à la lumière de l'article AVANT l'audit, puis vérifiée par le
+  // code. Vide (lecture non faite, ou en échec) : tout se passe comme avant elle.
+  planConsigne = [],
   modelPricing = null,
   modelSelections = null, // choix de modèle par passe (settings.json) — null = défaut du registre
   maxEssaisIA = MAX_ESSAIS_IA, // settings.json batchTuning.maxEssaisIA (lot) — sinon la constante par défaut
@@ -1084,7 +1089,17 @@ export const runQatRewrite = async ({
   // l'ajout. Une refonte ou une restructuration refont le plan (fusions comprises) :
   // le compte n'y prouve rien, et une relance sur un faux manque serait payée pour
   // rien. La demande y reste écrite, en fin de message (`rappelConsigne`).
-  const ciblesNommees = ((consigneFilConducteur && instr.texte) ? detecterCibles(instr.texte) : [])
+  //
+  // QUI LIT LA CONSIGNE. Quand le plan existe, c'est LUI qui dit ce qui est à
+  // changer ou à ajouter : une IA l'a écrit article en main. La lecture par
+  // mots-clés (`detecterCibles`) ne sert plus que de repli — c'est elle qui avait
+  // pris « ajoutes un nouveau H2 » pour « change les H2 ».
+  const plan = (consigneFilConducteur && instr.texte && Array.isArray(planConsigne))
+    ? planConsigne.filter((i) => i && i.quoi)
+    : [];
+  const ciblesLues = !(consigneFilConducteur && instr.texte) ? []
+    : (plan.length ? ciblesDuPlan(plan) : detecterCibles(instr.texte));
+  const ciblesNommees = ciblesLues
     .filter((c) => c !== CIBLE_AJOUT || resolved.depth === 'ciblee');
   const brief = buildBriefBlock({ targetKeyword, articleType, seoPlugin, targetWords, internalLinks, articleUrl, language });
 
@@ -1321,8 +1336,21 @@ ${imageBody}`
   const actionsTransmises = consigneFilConducteur && !!auditSelection
     && (Array.isArray(audit?.priority_actions) ? audit.priority_actions : [])
       .some((a) => selectedPriorities(auditSelection).includes(a?.priority));
+  // MÉLANGE 70 / 30 (15/12/2026). Quand la consigne a été lue en instructions, le
+  // pipeline ne transmet que la part de l'audit qui lui revient (« 3 actions pour
+  // 7 instructions », `melangerAudit`). L'en-tête dit cette proportion, et dit OÙ
+  // sont les instructions : sans cela le modèle lit l'audit — plus long, plus
+  // détaillé — avant la consigne, et lui donne le premier rôle.
+  // Le code ne juge pas si une action contredit la consigne : la dernière phrase
+  // le confie à la rédaction. Sans plan, les deux en-têtes d'avant, à l'octet près.
+  const nombreActions = actionsTransmises
+    ? audit.priority_actions.filter((a) => selectedPriorities(auditSelection).includes(a?.priority)).length
+    : 0;
   const enteteAudit = consigneFilConducteur
-    ? (actionsTransmises
+    ? (actionsTransmises && plan.length
+      ? `## CONCLUSIONS DE L'AUDIT — COMPLÉMENTAIRES (la consigne de l'équipe mène)
+La consigne mène : ses ${plan.length} instruction(s), à la fin de ce message, font l'essentiel de cette mise à jour (environ 70 %). L'audit la complète (environ 30 %) : applique AUSSI les ${nombreActions} action(s) prioritaire(s) listée(s) ci-dessous (priority_actions), retenues en complément. Corrige les données périmées ou fausses et tiens les standards d'une mise à jour. Seule une conclusion qui CONTREDIT la consigne ne s'applique pas.`
+      : actionsTransmises
       ? `## CONCLUSIONS DE L'AUDIT — COMPLÉMENTAIRES (la consigne de l'équipe mène)
 La consigne mène, l'audit complète. Applique AUSSI les actions prioritaires listées ci-dessous (priority_actions) : l'équipe a choisi de les transmettre pour cette refonte. Corrige les données périmées ou fausses et tiens les standards d'une mise à jour. Seule une conclusion qui CONTREDIT la consigne ne s'applique pas.`
       : `## CONCLUSIONS DE L'AUDIT — COMPLÉMENTAIRES (la consigne de l'équipe mène)
@@ -1356,7 +1384,7 @@ N'en retiens que le NÉCESSAIRE : les données périmées ou fausses à corriger
   // comme en refonte — voir `rappelConsigne`. Le bloc du prompt système ne bouge
   // pas. Sans le drapeau (écran interactif, où l'instruction est le texte tiré de
   // l'audit), rien n'est ajouté : le message reste identique à l'octet près.
-  const rappel = consigneFilConducteur ? rappelConsigne(instr.texte, resolved.depth) : '';
+  const rappel = consigneFilConducteur ? rappelConsigne(instr.texte, resolved.depth, blocInstructions(plan)) : '';
   const user = `## ARTICLE D'ORIGINE (HTML — ${refonte ? 'source des faits, des liens et des médias ; sa prose n\'est pas à reprendre' : 'à réécrire'})
 ${sourceHtml}
 

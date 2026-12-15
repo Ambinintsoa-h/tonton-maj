@@ -22,6 +22,11 @@ jest.mock('../services/agent', () => {
 jest.mock('../services/agentStyle', () => ({
   runStyleFixAgent: jest.fn(),
 }));
+// La lecture de la consigne APPELLE CLAUDE : mockée comme les autres passes.
+jest.mock('../services/agentConsigne', () => ({
+  runLectureConsigne: jest.fn(),
+  PASSE_LECTURE: 'query_extraction',
+}));
 jest.mock('axios');
 
 // eslint-disable-next-line import/first
@@ -32,6 +37,8 @@ const { runQatAudit, runQatRewrite } = require('../services/agentQat');
 const { runReviewAgent } = require('../services/agent');
 // eslint-disable-next-line import/first
 const { runStyleFixAgent } = require('../services/agentStyle');
+// eslint-disable-next-line import/first
+const { runLectureConsigne } = require('../services/agentConsigne');
 // eslint-disable-next-line import/first
 const { runArticlePipeline } = require('./pipeline');
 
@@ -106,6 +113,9 @@ describe('runArticlePipeline — chemin complet', () => {
       tokenUsage: usage(2000, 1000, 'refonte'),
     });
     runReviewAgent.mockResolvedValue({ updates: [], tokenUsage: usage(500, 200, 'obsolescence') });
+    // Par défaut la lecture de la consigne ne rend RIEN : tous les tests d'avant
+    // décrivent alors le repli — le comportement d'avant elle, à l'identique.
+    runLectureConsigne.mockResolvedValue({ instructions: [], usages: [], rapport: null });
   });
 
   test('la passe d\'obsolescence reçoit l\'URL de l\'article (liens externes des propositions en nofollow)', async () => {
@@ -282,6 +292,195 @@ describe('runArticlePipeline — chemin complet', () => {
         const args = runQatRewrite.mock.calls[0][0];
         expect(args.consigneFilConducteur).toBe(false);
         expect(args.auditSelection).toMatchObject({ a_supprimer: true, sources_check: true, priority_actions: ['P1'] });
+      });
+    });
+
+    // ── LA CONSIGNE EST LUE AVANT L'AUDIT, PUIS MÉLANGÉE À LUI (15/12/2026) ────
+    // Décision d'Andrianina : « faire une analyse / compréhension de la consigne en
+    // lisant l'article donné, et ensuite générer des instructions bien claires avant
+    // même de faire l'audit. Ensuite mixer l'instruction et l'audit (70 %
+    // instruction et 30 % audit) avant la génération » — traduit avec elle par
+    // « 3 actions de l'audit pour 7 instructions ».
+    describe('la consigne est lue avant l\'audit, puis mélangée à lui (70 / 30)', () => {
+      const CONSIGNE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+      const I_RETIRER = { type: 'retirer', cible: 'paragraphes', ou: 'tout l\'article', quoi: 'Retirer les mentions datées.', extrait: 'Enlèves les infos obsolètes', passages: [] };
+      const I_AJOUTER = { type: 'ajouter', cible: 'section', ou: 'avant la FAQ', quoi: 'Ajouter une section H2 sur le coût.', extrait: 'ajoutes un nouveau H2', passages: [] };
+      const PLAN = [I_RETIRER, I_AJOUTER];
+      const AUDIT = {
+        ampleur: { decision: 'refonte_totale' },
+        scores: { global: 4 },
+        priority_actions: [
+          { priority: 'P1', title: 'Identifier un auteur expert avec date de mise à jour' },
+          { priority: 'P2', title: 'Corriger le fragment de phrase mal balisé' },
+          { priority: 'P1', title: 'Ajouter un TL;DR après l\'intro' },
+          { priority: 'P1', title: 'Étoffer l\'article à 2 500 mots' },
+          { priority: 'P3', title: 'Ajouter un tableau comparatif' },
+        ],
+      };
+      const MINIMUM = {
+        a_supprimer: false, sources_check: false, recent_context: true, priority_actions: [],
+        seo_geo_gaps: false, eeat_recommendations: false, strategic_recommendation: false, tldr: false,
+      };
+      const USAGE_API = { model: 'claude-sonnet-5', input_tokens: 5000, output_tokens: 400 };
+      const lue = (instructions = PLAN) => ({
+        instructions, usages: [USAGE_API], rapport: { proposees: instructions.length, retenues: instructions.length, rejets: {} },
+      });
+      beforeEach(() => {
+        runQatAudit.mockResolvedValue({ audit: AUDIT, tokenUsage: usage(1000, 500, 'audit_qat') });
+        runLectureConsigne.mockResolvedValue(lue());
+      });
+
+      test('la lecture reçoit la consigne, l\'article et le mot-clé — et elle est LANCÉE AVANT la fin de l\'audit', async () => {
+        const ordre = [];
+        let finirAudit;
+        runQatAudit.mockImplementation(() => new Promise((resolve) => {
+          ordre.push('audit:début');
+          finirAudit = () => { ordre.push('audit:fin'); resolve({ audit: AUDIT, tokenUsage: usage(1000, 500, 'audit_qat') }); };
+        }));
+        runLectureConsigne.mockImplementation(async () => { ordre.push('lecture'); return lue(); });
+        const fini = runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: `  ${CONSIGNE}  ` });
+        // Laisse le pipeline atteindre l'audit, puis le termine : la lecture doit déjà être partie.
+        for (let i = 0; i < 50 && !finirAudit; i += 1) await new Promise((r) => setTimeout(r, 5)); // eslint-disable-line no-await-in-loop
+        for (let i = 0; i < 20 && !ordre.includes('lecture'); i += 1) await new Promise((r) => setTimeout(r, 5)); // eslint-disable-line no-await-in-loop
+        expect(ordre).toContain('lecture');
+        expect(ordre).not.toContain('audit:fin');
+        finirAudit();
+        await fini;
+        const args = runLectureConsigne.mock.calls[0][0];
+        expect(args.consigne).toBe(CONSIGNE);
+        expect(args.sourceHtml).toContain('Article original.');
+        expect(args.targetKeyword).toBe('mot cle');
+      });
+
+      test('SANS consigne : la lecture n\'est JAMAIS appelée — aucun coût ajouté aux lots sans consigne', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte' });
+        await runArticlePipeline({ ...baseInput(), instruction: '   ' });
+        expect(runLectureConsigne).not.toHaveBeenCalled();
+      });
+
+      test('les instructions partent à la rédaction, et la consigne reste le texte du rédacteur', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE });
+        const args = runQatRewrite.mock.calls[0][0];
+        expect(args.planConsigne).toEqual(PLAN);
+        expect(args.instruction).toBe(CONSIGNE);
+        expect(args.consigneFilConducteur).toBe(true);
+        expect(args.depth).toBe('ciblee');
+      });
+
+      test('MÉLANGE : 2 instructions → 1 action de l\'audit, la première P1 que la rédaction PEUT exécuter', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE });
+        const args = runQatRewrite.mock.calls[0][0];
+        // « Identifier un auteur expert » est P1 et vient en tête, mais la règle 14
+        // interdit de l'exécuter : elle ne prend pas la place.
+        expect(args.audit.priority_actions).toEqual([{ priority: 'P1', title: 'Ajouter un TL;DR après l\'intro' }]);
+        expect(args.auditSelection).toEqual({ ...MINIMUM, priority_actions: ['P1'] });
+      });
+
+      test('MÉLANGE : 7 instructions → 3 actions, P1 d\'abord puis P2, rendues dans l\'ordre de l\'audit', async () => {
+        const sept = Array.from({ length: 7 }, (_, i) => ({ ...I_AJOUTER, quoi: `Instruction ${i + 1}.` }));
+        runLectureConsigne.mockResolvedValue(lue(sept));
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE });
+        const args = runQatRewrite.mock.calls[0][0];
+        expect(args.audit.priority_actions.map((a) => a.title)).toEqual([
+          'Corriger le fragment de phrase mal balisé', 'Ajouter un TL;DR après l\'intro', 'Étoffer l\'article à 2 500 mots',
+        ]);
+        expect(args.auditSelection).toEqual({ ...MINIMUM, priority_actions: ['P1', 'P2'] });
+      });
+
+      test('le mélange vaut en REFONTE comme en MAJ ciblée : même part de l\'audit, plus « toutes les P1 »', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE });
+        const args = runQatRewrite.mock.calls[0][0];
+        expect(args.depth).toBe('refonte');
+        expect(args.audit.priority_actions).toHaveLength(1);
+        expect(args.auditSelection).toEqual({ ...MINIMUM, priority_actions: ['P1'] });
+      });
+
+      test('l\'audit ENREGISTRÉ reste entier ; la sélection enregistrée est celle qui a été envoyée', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE });
+        const [, payload] = http.post.mock.calls.find(([url]) => url === '/data/articles');
+        expect(payload.auditJson.priority_actions).toHaveLength(5);
+        expect(payload.qatBrief.auditSelection).toEqual({ ...MINIMUM, priority_actions: ['P1'] });
+      });
+
+      test('ce que Tonton a compris est ENREGISTRÉ : consigne, instructions, actions d\'audit retenues', async () => {
+        await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE });
+        const [, payload] = http.post.mock.calls.find(([url]) => url === '/data/articles');
+        expect(payload.qatArticle.planConsigne).toEqual({
+          consigne: CONSIGNE,
+          instructions: PLAN,
+          rapport: { proposees: 2, retenues: 2, rejets: {} },
+          audit: { quota: 1, total: 5, actions: [{ priority: 'P1', texte: 'Ajouter un TL;DR après l\'intro' }] },
+        });
+        // …sans rien retirer de ce que la génération a rendu.
+        expect(payload.qatArticle.titreSeo).toBe('Titre SEO');
+        expect(payload.qatArticle.html).toBeUndefined();
+      });
+
+      test('c\'est dit dans le journal du lot : combien d\'instructions, combien d\'actions, lesquelles', async () => {
+        const onStep = jest.fn();
+        await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE, onStep });
+        expect(onStep).toHaveBeenCalledWith(expect.stringMatching(/Mélange consigne \/ audit : 2 instruction\(s\) tirée\(s\) de la consigne, 1 action\(s\) de l'audit en complément \(sur 5\)/));
+        expect(onStep).toHaveBeenCalledWith(expect.stringMatching(/\+ \[P1\] Ajouter un TL;DR/));
+        expect(onStep).not.toHaveBeenCalledWith(expect.stringMatching(/Refonte avec consigne/));
+      });
+
+      test('le coût de la lecture est COMPTÉ : dans le total, et dans la statistique de la phase d\'audit', async () => {
+        const r = await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE });
+        // Total : audit (1000) + lecture (5000) + génération (2000) + obsolescence (500).
+        expect(r.tokenUsage.input).toBe(8500);
+        expect(r.tokenUsage.calls.some((c) => c.pass === 'query_extraction' && c.input === 5000)).toBe(true);
+        const [, stats] = http.put.mock.calls.find(([url]) => url === '/data/stats');
+        const phaseAudit = stats.history.find((h) => h.pass === 1);
+        expect(phaseAudit.inputTokens).toBe(6000);          // audit 1000 + lecture 5000
+        expect(Object.keys(phaseAudit.byPass).sort()).toEqual(['audit_qat', 'query_extraction']);
+      });
+
+      describe('repli : la lecture ne rend rien', () => {
+        test('aucune instruction → comportement d\'avant, ligne « Refonte » : toutes les P1, audit entier', async () => {
+          runLectureConsigne.mockResolvedValue({ instructions: [], usages: [USAGE_API], rapport: { proposees: 0, retenues: 0, rejets: {}, echec: 'réponse illisible ou vide (0 car.)' } });
+          const onStep = jest.fn();
+          await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE, onStep });
+          const args = runQatRewrite.mock.calls[0][0];
+          expect(args.planConsigne).toEqual([]);
+          expect(args.audit.priority_actions).toHaveLength(5);
+          expect(args.auditSelection).toEqual({ ...MINIMUM, priority_actions: ['P1'] });
+          expect(onStep).toHaveBeenCalledWith(expect.stringMatching(/Refonte avec consigne : 3 action\(s\) prioritaire\(s\)/));
+          expect(onStep).not.toHaveBeenCalledWith(expect.stringMatching(/Mélange consigne/));
+        });
+
+        test('aucune instruction → ligne « MAJ ciblée » : le minimum, comme avant', async () => {
+          runLectureConsigne.mockResolvedValue({ instructions: [], usages: [], rapport: { proposees: 0, retenues: 0, rejets: {}, echec: 'appel en échec (529)' } });
+          await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE });
+          expect(runQatRewrite.mock.calls[0][0].auditSelection).toEqual(MINIMUM);
+        });
+
+        test('l\'échec est ENREGISTRÉ avec son motif : le rédacteur saura que la consigne est partie telle quelle', async () => {
+          runLectureConsigne.mockResolvedValue({ instructions: [], usages: [], rapport: { proposees: 0, retenues: 0, rejets: {}, echec: 'appel en échec (529)' } });
+          await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE });
+          const [, payload] = http.post.mock.calls.find(([url]) => url === '/data/articles');
+          expect(payload.qatArticle.planConsigne).toMatchObject({ consigne: CONSIGNE, instructions: [], audit: null, rapport: { echec: 'appel en échec (529)' } });
+        });
+
+        test('une lecture qui LÈVE ne fait pas échouer l\'article : la consigne part telle quelle', async () => {
+          runLectureConsigne.mockRejectedValue(new Error('réseau coupé'));
+          const onStep = jest.fn();
+          const r = await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE, onStep });
+          expect(r.articleId).toBe('art-123');
+          expect(runQatRewrite.mock.calls[0][0].planConsigne).toEqual([]);
+          expect(onStep).toHaveBeenCalledWith(expect.stringMatching(/Lecture de la consigne impossible \(réseau coupé\)/));
+        });
+
+        test('un audit en échec ne laisse pas une lecture rejetée sans écoute', async () => {
+          runQatAudit.mockResolvedValue({ audit: null, apiError: 'quota' });
+          runLectureConsigne.mockRejectedValue(new Error('réseau coupé'));
+          await expect(runArticlePipeline({ ...baseInput(), instruction: CONSIGNE })).rejects.toThrow(/Audit illisible/);
+        });
+
+        test('sans consigne, rien n\'est enregistré à son sujet', async () => {
+          await runArticlePipeline({ ...baseInput(), majType: 'refonte' });
+          const [, payload] = http.post.mock.calls.find(([url]) => url === '/data/articles');
+          expect(payload.qatArticle.planConsigne).toBeUndefined();
+        });
       });
     });
   });

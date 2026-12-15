@@ -33,7 +33,9 @@
 const axios = require('axios');
 const { runQatAudit, runQatRewrite } = require('../services/agentQat');
 const { LANGUE_DEFAUT } = require('../utils/langues');
-const { runReviewAgent, calcCost, aggregateCallsByPass } = require('../services/agent');
+const { runReviewAgent, calcCost, aggregateCallsByPass, makeTokenTracker } = require('../services/agent');
+const { runLectureConsigne, PASSE_LECTURE } = require('../services/agentConsigne');
+const { melangerAudit, texteAction } = require('../utils/consignePlan');
 const { runStyleFixAgent } = require('../services/agentStyle');
 const { detectStylePatterns } = require('../utils/stylePatterns');
 const { defaultAuditSelection } = require('../utils/auditSelection');
@@ -277,6 +279,30 @@ const runArticlePipeline = async (input) => {
   let tokenUsage = { input: 0, output: 0, costUsd: 0, calls: [] };
   let articleId = null;
 
+  // ── Étape 0 — LECTURE DE LA CONSIGNE, AVANT L'AUDIT (15/12/2026) ──────────
+  // Décision d'Andrianina : « faire une analyse / compréhension de la consigne en
+  // lisant l'article donné, et ensuite générer des instructions bien claires avant
+  // même de faire l'audit ». Voir `consignePlan.js`.
+  //
+  // LANCÉE ici, ATTENDUE après l'audit : l'appel est court et l'audit dure des
+  // minutes, donc la lecture n'allonge pas le traitement de l'article. Elle ne
+  // dépend pas de l'audit et l'audit ne dépend pas d'elle — c'est le MÉLANGE,
+  // plus bas, qui les réunit.
+  // NON BLOQUANTE : le service rend une liste vide sur tout échec, et le `catch`
+  // ci-dessous couvre l'imprévu — un audit qui échoue ne doit pas laisser derrière
+  // lui une promesse rejetée et non écoutée.
+  const consigne = String(instruction || '').trim();
+  const lectureEnCours = consigne
+    ? Promise.resolve()
+      .then(() => runLectureConsigne({
+        consigne, sourceHtml: contentHtml, targetKeyword, modelSelections, onStep, onReplace: onStep,
+      }))
+      .catch((e) => {
+        onStep(`⚠️ Lecture de la consigne impossible (${e && e.message}) — la consigne part telle quelle.`);
+        return null;
+      })
+    : null;
+
   // ── Étape 1 — Audit QAT ──────────────────────────────────────────────────
   onStep('Audit QAT...');
   const auditRes = await runQatAudit({
@@ -293,6 +319,21 @@ const runArticlePipeline = async (input) => {
   }
   const auditJson = auditRes.audit;
   tokenUsage = mergeTokenUsage(tokenUsage, auditRes.tokenUsage);
+
+  // La lecture de la consigne est terminée depuis longtemps : on la récupère.
+  // Son coût est compté AVEC la phase d'audit (pass 1) — elle a tourné pendant
+  // lui, et un coût qu'on ne ventile nulle part est un coût qui disparaît de la
+  // facture (leçon de la passe de gras, règle 10).
+  const lecture = lectureEnCours ? await lectureEnCours : null;
+  const planConsigne = (lecture && Array.isArray(lecture.instructions)) ? lecture.instructions : [];
+  let phaseAuditTokens = auditRes.tokenUsage;
+  if (lecture && Array.isArray(lecture.usages) && lecture.usages.length) {
+    const { acc, track } = makeTokenTracker();
+    lecture.usages.forEach((u) => track(u, PASSE_LECTURE));
+    const lectureTokens = { ...acc, costUsd: calcCost(acc.calls, modelPricing || null) };
+    tokenUsage = mergeTokenUsage(tokenUsage, lectureTokens);
+    phaseAuditTokens = mergeTokenUsage(auditRes.tokenUsage, lectureTokens);
+  }
 
   // ── Défauts déterministes (remplacent les clics manuels de la phase 2) ──
   // ── AMPLEUR : le choix de la ligne PRIME sur l'audit ────────────────────────
@@ -371,13 +412,35 @@ const runArticlePipeline = async (input) => {
   //   • La consigne reste le fil conducteur : elle remplace toujours les
   //     directives rédigées, et prime sur une action qui la contredit (l'en-tête
   //     de l'audit le dit au modèle, voir `enteteAudit` dans agentQat.js).
-  const consigne = String(instruction || '').trim();
+  //
+  // ── MÉLANGE 70 / 30 : INSTRUCTIONS DE LA CONSIGNE + PART DE L'AUDIT ─────────
+  // Décision d'Andrianina, 15/12/2026 : « mixer l'instruction et l'audit (70 %
+  // instruction et 30 % audit) avant la génération », traduit avec elle par
+  // « 3 actions de l'audit pour 7 instructions ». Fait par le CODE
+  // (`melangerAudit`), sans appel IA :
+  //   • toutes les instructions partent, à la fin du message de la rédaction ;
+  //   • l'audit complète par `quota` actions, P1 d'abord — plus les données à
+  //     jour (`recent_context`), déjà dans le minimum.
+  // Vaut pour TOUTE ligne avec consigne, ciblée comme refonte : le mélange
+  // REMPLACE les deux cas ci-dessus (minimum seul / minimum + toutes les P1).
+  // L'audit réduit aux actions retenues part à la rédaction ; l'audit ENTIER reste
+  // enregistré et affiché. Le factuel reste écarté et confirmé à la publication.
+  //
+  // REPLI : si la lecture n'a rien rendu (échec, réponse illisible, tout refusé),
+  // `melange` est null et les deux cas d'avant s'appliquent, à l'identique.
+  const melange = (consigne && planConsigne.length) ? melangerAudit(planConsigne, auditJson) : null;
   const auditSelection = !consigne
     ? defaultAuditSelection(scope)
-    : majType === 'refonte'
-      ? { ...defaultAuditSelection(SCOPE_SIMPLE), priority_actions: defaultAuditSelection(SCOPE_REFONTE).priority_actions }
-      : defaultAuditSelection(SCOPE_SIMPLE);
-  if (consigne && majType === 'refonte') {
+    : melange
+      ? { ...defaultAuditSelection(SCOPE_SIMPLE), priority_actions: melange.priorites }
+      : majType === 'refonte'
+        ? { ...defaultAuditSelection(SCOPE_SIMPLE), priority_actions: defaultAuditSelection(SCOPE_REFONTE).priority_actions }
+        : defaultAuditSelection(SCOPE_SIMPLE);
+  if (melange) {
+    onStep(`Mélange consigne / audit : ${planConsigne.length} instruction(s) tirée(s) de la consigne, `
+      + `${melange.actions.length} action(s) de l'audit en complément (sur ${melange.total}).`);
+    melange.actions.forEach((a) => onStep(`   + [${a.priority}] ${texteAction(a)}`));
+  } else if (consigne && majType === 'refonte') {
     const retenues = auditSelection.priority_actions;
     const nombre = (Array.isArray(auditJson.priority_actions) ? auditJson.priority_actions : [])
       .filter((a) => retenues.includes(a && a.priority)).length;
@@ -391,12 +454,14 @@ const runArticlePipeline = async (input) => {
   onStep('Génération de l\'article...');
   const genRes = await runQatRewrite({
     content: contentHtml, contentHtml,
-    audit: auditJson,
+    // Avec un mélange : l'audit réduit à sa part (les actions retenues).
+    audit: melange ? melange.audit : auditJson,
     skills, knowledge, articleUrl, targetKeyword,
     internalLinks, auditSelection, depth,
     language,
     instruction: finalInstruction,
     consigneFilConducteur: !!consigne,
+    planConsigne,
     modelPricing, modelSelections, maxEssaisIA,
     onStep, onReplace: onStep,
   });
@@ -430,7 +495,24 @@ const runArticlePipeline = async (input) => {
     // D'ORIGINE juste après l'audit). Constaté le 31 août 2026 : un article
     // batch réellement généré rouvrait sur "Audit terminé, Génération à
     // faire", alors que le contenu réécrit était bien là.
-    qatArticle: (({ html: _html, ...rest }) => rest)(genRes.article),
+    // `planConsigne` : la consigne de la ligne, les instructions que Tonton en a
+    // tirées, et les actions d'audit retenues en complément. Sans cela, le
+    // rédacteur voit un article réécrit sans savoir CE QUI A ÉTÉ DEMANDÉ en son
+    // nom — et les messages `onStep` meurent avec le lot (leçon du gras, règle 10).
+    // Enregistré aussi quand la lecture a ÉCHOUÉ : le rapport dit pourquoi.
+    qatArticle: {
+      ...(({ html: _html, ...rest }) => rest)(genRes.article),
+      ...(consigne && lecture && lecture.rapport ? {
+        planConsigne: {
+          consigne,
+          instructions: planConsigne,
+          rapport: lecture.rapport,
+          audit: melange
+            ? { quota: melange.quota, total: melange.total, actions: melange.actions.map((a) => ({ priority: a.priority, texte: texteAction(a) })) }
+            : null,
+        },
+      } : {}),
+    },
     qatBrief: { targetKeyword, internalLinks, auditSelection, language },
     majDepth: depth,
   })).data;
@@ -444,7 +526,7 @@ const runArticlePipeline = async (input) => {
 
   await dispatchPhaseStat(http, {
     articleId, title,
-    tokenUsage: auditRes.tokenUsage, pass: 1, modelPricing,
+    tokenUsage: phaseAuditTokens, pass: 1, modelPricing,
   });
   await dispatchPhaseStat(http, {
     articleId, title,
