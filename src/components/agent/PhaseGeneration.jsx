@@ -182,7 +182,7 @@ export default function PhaseGeneration({
     constats.push({
       cle: 'refonte', icone: '♻️',
       texte: `Refonte peu réécrite : ${corps.reprises} phrase(s) sur ${corps.phrases} (${Math.round(corps.part * 100)} %) `
-        + `sont reprises de l'article d'origine`
+        + `sont recopiées ou calquées sur l'article d'origine`
         + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}. À réécrire en relecture.`,
     });
   }

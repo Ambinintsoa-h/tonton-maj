@@ -39,6 +39,21 @@
  * ciblée, et que rien ne mesurait le corps. Sur les 13 refontes de l'historique
  * dont l'original est conservé, la médiane est de 1 % de phrases reprises (trois
  * quarts sous 2 %) : une refonte saine n'approche jamais le seuil.
+ *
+ * ── LE CALQUE PHRASE À PHRASE : MÊME PHRASE, QUELQUES SYNONYMES ───────────────
+ * Le premier seuil (« identique ou à un ou deux mots près », 0,80) a été CONTOURNÉ
+ * dès le premier lot relancé en production, le 15/12/2026 (fermette). La relance
+ * disait « ni telle quelle ni à un ou deux mots près » : le modèle a changé trois
+ * mots par phrase. « La ferme absorbe les charges et les transmet aux murs
+ * porteurs » est devenu « La ferme encaisse les charges puis les transmet aux murs
+ * porteurs » (0,67). Le compteur annonçait 13 % de phrases reprises ; 70 % des
+ * phrases restaient alignables une à une sur l'original, et le rédacteur a
+ * signalé de nouveau que « ça ne fonctionne pas ».
+ * Une phrase est donc CALQUÉE dès qu'elle partage la moitié de ses mots avec une
+ * phrase d'origine (0,50). Recalibré sur les mêmes 13 refontes : neuf sont à 3 %
+ * ou moins, une à 14 %, et les trois recopiées à 45 %, 61 % et 96 %.
+ * Leçon gardée : le modèle vise exactement le contrôle qu'on lui décrit. La
+ * consigne et la relance énoncent donc la MÊME règle que la mesure, chiffrée.
  */
 
 /**
@@ -60,12 +75,16 @@ const MIN_CARS_PARAGRAPHE = 80;
 export const CIBLE_CORPS = 'corps';
 /**
  * Part des phrases du corps au-dessus de laquelle une refonte a recopié l'article
- * au lieu de le réécrire. Un quart : très au-dessus d'une refonte saine (1 % en
- * médiane), sous les trois cas signalés où le corps était en cause (31 % à 94 %).
+ * au lieu de le réécrire. Un quart : très au-dessus d'une refonte saine (3 % ou
+ * moins, 14 % au pire), très en dessous d'une refonte recopiée (45 % et plus).
  */
 export const SEUIL_PART_PHRASES_REPRISES = 0.25;
-/** Au-dessus, une phrase est jugée reprise telle quelle (à un ou deux mots près). */
-export const SEUIL_PHRASE_REPRISE = 0.80;
+/**
+ * À partir de là, une phrase est jugée CALQUÉE sur une phrase d'origine : elle en
+ * partage la moitié des mots. 0,80 jusqu'au 15/12/2026 — voir l'en-tête : ce seuil
+ * ne voyait que la copie, pas la même phrase habillée de synonymes.
+ */
+export const SEUIL_PHRASE_REPRISE = 0.50;
 /** Une phrase plus courte n'est pas jugée (puce de trois mots, « Voir aussi »). */
 const MIN_MOTS_PHRASE = 6;
 /** Sous ce nombre de phrases, d'un côté ou de l'autre, on ne tranche pas. */
@@ -219,29 +238,40 @@ const phrasesDuCorps = (root) => {
 };
 
 /**
- * Part des phrases du NOUVEAU texte reprises de l'original : identiques, ou à un
- * ou deux mots près (`SEUIL_PHRASE_REPRISE`). On part du nouveau texte et non de
- * l'ancien : une refonte qui ajoute trois sections neuves à un article recopié
- * reste une refonte qui n'a pas réécrit, et la part doit le dire.
- * @returns {{phrases:number, reprises:number, part:number, exemples:string[]}|null}
- *   null quand l'un des deux textes est trop court pour conclure.
+ * Part des phrases du NOUVEAU texte reprises de l'original : identiques, ou
+ * CALQUÉES — la moitié des mots d'une phrase d'origine (`SEUIL_PHRASE_REPRISE`).
+ * On part du nouveau texte et non de l'ancien : une refonte qui ajoute trois
+ * sections neuves à un article recopié reste une refonte qui n'a pas réécrit, et
+ * la part doit le dire.
+ * @returns {{phrases:number, reprises:number, part:number,
+ *            exemples:Array<{avant:string, apres:string}>}|null}
+ *   null quand l'un des deux textes est trop court pour conclure. `exemples` met
+ *   chaque phrase rendue en regard de la phrase d'origine qu'elle calque : c'est
+ *   la paire, et non la phrase seule, qui montre au modèle ce qui est refusé.
  */
 const mesurerCorps = (o, n) => {
   const avant = phrasesDuCorps(o);
   const apres = phrasesDuCorps(n);
   if (avant.length < MIN_PHRASES_CORPS || apres.length < MIN_PHRASES_CORPS) return null;
-  const exactes = new Set(avant.map((p) => p.mots.join(' ')));
-  const ensembles = avant.map((p) => new Set(p.mots));
-  const reprises = apres.filter((p) => {
-    if (exactes.has(p.mots.join(' '))) return true;
+  const ensembles = avant.map((p) => ({ texte: p.texte, cle: p.mots.join(' '), mots: new Set(p.mots) }));
+  const exactes = new Map(ensembles.map((a) => [a.cle, a.texte]));
+  const reprises = [];
+  apres.forEach((p) => {
+    const identique = exactes.get(p.mots.join(' '));
+    if (identique) { reprises.push({ avant: identique, apres: p.texte }); return; }
     const B = new Set(p.mots);
-    return ensembles.some((A) => {
+    let meilleure = 0;
+    let modele = '';
+    ensembles.forEach((a) => {
+      const A = a.mots;
       // Deux phrases de longueurs trop différentes ne peuvent pas atteindre le seuil.
-      if (A.size < B.size * SEUIL_PHRASE_REPRISE || B.size < A.size * SEUIL_PHRASE_REPRISE) return false;
+      if (A.size < B.size * SEUIL_PHRASE_REPRISE || B.size < A.size * SEUIL_PHRASE_REPRISE) return;
       let commun = 0;
       B.forEach((mot) => { if (A.has(mot)) commun += 1; });
-      return commun / (A.size + B.size - commun) >= SEUIL_PHRASE_REPRISE;
+      const j = commun / (A.size + B.size - commun);
+      if (j > meilleure) { meilleure = j; modele = a.texte; }
     });
+    if (meilleure >= SEUIL_PHRASE_REPRISE) reprises.push({ avant: modele, apres: p.texte });
   });
   // Exemples pris à intervalles réguliers : les huit premières phrases reprises
   // viendraient toutes de l'introduction, et la reprise ne viserait qu'elle.
@@ -250,7 +280,7 @@ const mesurerCorps = (o, n) => {
     phrases: apres.length,
     reprises: reprises.length,
     part: reprises.length / apres.length,
-    exemples: reprises.filter((_, i) => i % pas === 0).slice(0, MAX_EXEMPLES_REPRISE).map((p) => p.texte),
+    exemples: reprises.filter((_, i) => i % pas === 0).slice(0, MAX_EXEMPLES_REPRISE),
   };
 };
 
@@ -264,7 +294,8 @@ const mesurerCorps = (o, n) => {
  *   mesures: {chapo?:number, intro?:number, titres?:{eligibles:number, changes:number},
  *             corps?:{phrases:number, reprises:number, part:number}},
  *   insuffisantes: string[],
- *   originaux: {chapo?:string, intro?:string, titres?:string[], corps?:string[]},
+ *   originaux: {chapo?:string, intro?:string, titres?:string[],
+ *               corps?:Array<{avant:string, apres:string}>},
  *   score: number
  * }} `score` : plus il est bas, plus l'article s'éloigne de l'original (sert à
  * choisir entre deux générations).
@@ -320,10 +351,55 @@ export const mesurerCibles = (originalHtml, nouveauHtml, cibles = []) => {
 const LIBELLE = { chapo: 'le CHAPÔ', intro: "l'INTRODUCTION", titres: 'les TITRES H2' };
 
 /**
+ * LA RÈGLE DE RÉÉCRITURE, telle que le code la mesure. Une seule rédaction, lue
+ * par le modèle AVANT d'écrire (`consigneRefonte`) et répétée s'il est relancé
+ * (`repriseCorps`). Le modèle vise exactement le contrôle qu'on lui décrit — une
+ * règle plus vague que la mesure est donc une règle qu'il contourne (15/12/2026).
+ */
+const REGLE_REECRITURE = `Chaque phrase de ton article est comparée aux phrases de l'article d'origine.
+Une phrase qui partage la MOITIÉ de ses mots, ou plus, avec une phrase d'origine
+compte comme RECOPIÉE : garder la phrase en changeant trois mots (« absorbe »
+devient « encaisse », « évalue » devient « pèse ») ne change rien au compte.
+Au-delà d'un QUART de phrases recopiées, la génération est rejetée et relancée.
+Ne suis donc pas l'original phrase à phrase. Pour chaque section, relève les
+FAITS (chiffres, normes, dates, noms propres), puis écris des paragraphes NEUFS :
+autre entrée en matière, autre ordre des idées, phrases fusionnées ou scindées,
+autres constructions. Une phrase ne doit pas pouvoir se superposer à une phrase
+d'origine.
+Se reproduisent à l'identique, et RIEN d'autre : les liens (href et texte
+d'ancre), les médias, les propos rapportés entre guillemets, les données des
+tableaux. La phrase qui porte un lien est neuve ; seule son ancre est gardée.`;
+
+const NOM_CIBLE = { chapo: 'le chapô', intro: "l'introduction", titres: 'les titres H2' };
+
+/**
+ * Bloc placé À LA FIN du message utilisateur d'une refonte, dès le PREMIER essai.
+ *
+ * Mesuré le 15/12/2026 : la même consigne, écrite dans le bloc d'ampleur du
+ * prompt système (une ligne parmi des dizaines), a laissé la première génération
+ * à 72 % de phrases reprises ; répétée en fin de message à la relance, elle l'a
+ * fait tomber à 13 %. Ce n'est pas le contenu qui manquait, c'est la place. On
+ * l'écrit donc là où elle a marché, sans attendre de payer une relance.
+ *
+ * @param {string[]} [ciblesNommees] passages que la consigne de l'équipe nomme
+ *   (titres, chapô, introduction) : contrôlés eux aussi, donc annoncés ici.
+ */
+export const consigneRefonte = (ciblesNommees = []) => {
+  const nommes = ciblesNommees.filter((c) => NOM_CIBLE[c]).map((c) => NOM_CIBLE[c]);
+  const blocNommes = nommes.length ? `
+La consigne de l'équipe demande de changer ${nommes.join(', ')} : ils sont
+contrôlés aussi. Un chapô ou une introduction doit partager moins de ${Math.round(SEUIL_PROXIMITE_PARAGRAPHE * 100)} % de ses
+mots avec celui d'origine ; ${Math.round(PART_MIN_TITRES_CHANGES * 10)} titres H2 sur dix, au moins, doivent être neufs.` : '';
+  return `
+
+## ═══ CONTRÔLE DE RÉÉCRITURE — appliqué par le code à ta réponse ═══
+${REGLE_REECRITURE}${blocNommes}`;
+};
+
+/**
  * Bloc de relance d'une REFONTE qui a recopié l'article. Il chiffre le défaut,
- * cite des phrases reprises, et sépare ce qui se garde (faits, liens, médias) de
- * ce qui se réécrit (les phrases) — sans cette séparation, « reproduis chaque
- * lien à l'identique » se lit « reproduis la phrase qui le porte ».
+ * met chaque phrase refusée en regard de la phrase d'origine qu'elle calque, et
+ * répète la règle exacte de la mesure.
  */
 const repriseCorps = (mesure) => {
   const { phrases, reprises, part } = mesure.mesures.corps;
@@ -331,18 +407,14 @@ const repriseCorps = (mesure) => {
 
 ## ═══ REPRISE — LA REFONTE N'A PAS RÉÉCRIT L'ARTICLE ═══
 La génération précédente a été REJETÉE : l'ampleur retenue est une REFONTE
-TOTALE, et ${reprises} phrase(s) du corps sur ${phrases} (${Math.round(part * 100)} %) sont reprises de
-l'article d'origine, telles quelles ou à un ou deux mots près. Exemples de
-phrases à ne PAS reprendre :
-${(mesure.originaux.corps || []).map((t) => `    « ${t} »`).join('\n')}
+TOTALE, et ${reprises} phrase(s) du corps sur ${phrases} (${Math.round(part * 100)} %) sont recopiées ou
+calquées sur l'article d'origine. Exemples — la phrase d'origine, puis la tienne :
+${(mesure.originaux.corps || []).map((e) => `    « ${e.avant} »\n      → « ${e.apres} »`).join('\n')}
 
-Reprends la rédaction et RÉÉCRIS chaque paragraphe : nouvelles phrases, nouvelle
-entrée en matière, nouvelle construction. Tu gardes les FAITS (chiffres,
-normes, dates, noms propres), pas les phrases. Les liens et les médias à
-reproduire gardent leur href, leur texte d'ancre et leur balise : c'est la
-phrase qui les porte qui est neuve. Seule exception : des propos rapportés entre
-guillemets se reproduisent mot pour mot. Que l'article d'origine soit déjà bien
-écrit ou récemment mis à jour ne change rien. Les autres règles restent les mêmes.`;
+Reprends la rédaction. La règle, telle que le code la mesure :
+${REGLE_REECRITURE}
+Que l'article d'origine soit déjà bien écrit ou récemment mis à jour ne change
+rien. Les autres règles restent les mêmes.`;
 };
 
 /**

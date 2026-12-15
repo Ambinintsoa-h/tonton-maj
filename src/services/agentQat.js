@@ -20,7 +20,7 @@ import { listArticleImages, carryOverImages } from '../utils/imageCarry';
 // R5 — le gras de l'article d'origine ne disparaît pas (module AUTONOME).
 import { carryOverBold, constatGras, plafonnerGras, GRAS_MIN_PAR_H2, GRAS_MAX_MOTS } from '../utils/boldCarry';
 import { runBoldPass } from './agentBold';
-import { detecterCibles, mesurerCibles, repriseConsigne, MAX_RELANCES_CONSIGNE, CIBLE_CORPS } from '../utils/consigneCibles';
+import { detecterCibles, mesurerCibles, repriseConsigne, consigneRefonte, MAX_RELANCES_CONSIGNE, CIBLE_CORPS } from '../utils/consigneCibles';
 import {
   detecterExclusionSaisons, verifierCitations, repriseExclusion, promptJugeExclusion, MAX_RELANCES_EXCLUSION,
 } from '../utils/consigneExclusion';
@@ -1073,6 +1073,10 @@ export const runQatRewrite = async ({
   const instr = couperInstruction(instruction);
   if (instr.coupe) onStep(`⚠️ ${instr.avertissement}`);
   const resolved = resolveQatDepth(depth, audit);
+  // Passages que la consigne de lot demande de changer (titres H2, chapô,
+  // introduction). Calculés ici parce que deux endroits s'en servent : le message
+  // utilisateur d'une refonte, qui annonce leur contrôle, et la mesure après coup.
+  const ciblesNommees = (consigneFilConducteur && instr.texte) ? detecterCibles(instr.texte) : [];
   const brief = buildBriefBlock({ targetKeyword, articleType, seoPlugin, targetWords, internalLinks, articleUrl, language });
 
   const depthBlock = resolved.depth === 'restructuration'
@@ -1124,22 +1128,25 @@ l'article ENTIER dans article_html (parties conservées incluses, à l'identique
     //      toutes les règles : le modèle n'y trouve rien à corriger et le rend.
     // Ce bloc tranche les trois. Il n'est qu'un prompt : la mesure et la relance
     // (cible `corps`, plus bas) sont ce qui le fait tenir.
+    // Il ne décrit PLUS le contrôle (15/12/2026). Sa première version disait « ni
+    // telle quelle, ni à un ou deux mots près » : le modèle l'a pris au mot et a
+    // changé trois mots par phrase. La règle exacte de la mesure est désormais
+    // écrite UNE fois, dans `consigneRefonte`, à la fin du message utilisateur.
     : `## ═══ AMPLEUR RETENUE : REFONTE TOTALE ═══
 Réécris l'intégralité de l'article, en intégrant toutes les informations encore
 valables de l'ancien texte. Aucune tournure générique conservée.
 RÉÉCRIRE N'EST PAS RECOPIER. Tu gardes les FAITS de l'ancien texte (chiffres,
 normes, dates, noms propres), pas ses PHRASES : aucune phrase d'origine n'est
-reprise telle quelle, ni à un ou deux mots près. Chaque paragraphe reçoit de
-nouvelles phrases et une nouvelle entrée en matière — y compris quand l'article
-d'origine est déjà bien écrit ou vient d'être mis à jour.
+reprise, ni telle quelle, ni habillée de synonymes. Chaque paragraphe est
+reconstruit — y compris quand l'article d'origine est déjà bien écrit ou vient
+d'être mis à jour.
 Les liens et les médias à reproduire gardent leur href, leur texte d'ancre et
 leur balise : c'est la phrase qui les porte qui est neuve. Seule exception : des
 propos rapportés entre guillemets se reproduisent mot pour mot.
 Si l'audit parle de « conserver » une structure ou des passages, ou qualifie la
 refonte de « ciblée » ou de « modérée », cela vaut pour les INFORMATIONS, jamais
 pour le texte : l'ampleur retenue ici prime.
-Un contrôle compare ta réécriture à l'original : au-delà d'un quart de phrases
-reprises, la génération est rejetée et relancée.`;
+Le code contrôle ta réponse : la règle exacte figure à la fin du message.`;
 
   const overrideNote = resolved.overridden
     ? `\n⚠️ Le rédacteur a IMPOSÉ cette ampleur, différente de celle recommandée par l'audit (${audit?.ampleur?.decision || 'non renseignée'}). Respecte le choix du rédacteur.`
@@ -1329,7 +1336,12 @@ N'en retiens que le NÉCESSAIRE : les données périmées ou fausses à corriger
     ? `Les sources marquées [CONSIGNE] ont été cherchées pour répondre à la consigne de l'équipe. Si la consigne réclame un fait (gagnant, liste, déroulement, date) et qu'une de ces sources le donne, tu l'écris et tu cites cette source : la règle « sans source, abstiens-toi » ne s'applique plus, puisqu'il y en a une. Si aucune ne le donne, dis-le dans notes_redaction plutôt que de l'inventer ou de le laisser en « à confirmer ».\n`
     : '';
 
-  const user = `## ARTICLE D'ORIGINE (HTML — à réécrire)
+  // REFONTE : l'article d'origine est la source des FAITS, pas un texte à polir.
+  // Et la règle du contrôle est écrite à la FIN du message, là où le modèle la
+  // lit — voir `consigneRefonte` : la même phrase, dans le bloc d'ampleur du
+  // prompt système, a laissé la première génération à 72 % de phrases reprises.
+  const refonte = resolved.depth === 'refonte';
+  const user = `## ARTICLE D'ORIGINE (HTML — ${refonte ? 'source des faits, des liens et des médias ; sa prose n\'est pas à reprendre' : 'à réécrire'})
 ${sourceHtml}
 
 ${externalBlock}
@@ -1344,7 +1356,7 @@ ${summarizeAuditForRewrite(audit, auditSelection)}
 ## SOURCES WEB DISPONIBLES (pour les données récentes — ne cite jamais une source non listée ici)
 ${consigneSourcesNote}${formatSourcesForPrompt(sourcesRedaction)}
 
-${redactionConstraintsBlock(targetKeyword, language)}
+${redactionConstraintsBlock(targetKeyword, language)}${refonte ? consigneRefonte(ciblesNommees) : ''}
 
 Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
 
@@ -1372,7 +1384,7 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
   //
   // Budget : les relances viennent EN PLUS de `maxEssaisIA`, pour ne pas manger
   // les essais de reprise du JSON ou du verrou externe.
-  const ciblesNommees = (consigneFilConducteur && instr.texte) ? detecterCibles(instr.texte) : [];
+  // (`ciblesNommees` est calculé plus haut : le message utilisateur les annonce.)
   const ciblesConsigne = resolved.depth === 'refonte' ? [...ciblesNommees, CIBLE_CORPS] : ciblesNommees;
   // ── LA CONSIGNE EXCLUT D'AUTRES SAISONS : ON VÉRIFIE, UNE FOIS, PUIS ON RELANCE ──
   // Voir `consigneExclusion.js`. Tous les types de MAJ (le cas mesuré le 25/11/2026
@@ -1593,7 +1605,7 @@ N'ajoute aucun AUTRE lien externe.`;
             if (noms) onStep(`🔁 La consigne demandait de changer ${noms} : resté(s) trop proche(s) de l'original — nouvelle rédaction ciblée (${relances}/${MAX_RELANCES_CONSIGNE}).`);
             if (mesure.insuffisantes.includes(CIBLE_CORPS)) {
               const c = mesure.mesures.corps;
-              onStep(`🔁 Refonte : ${c.reprises} phrase(s) du corps sur ${c.phrases} reprises de l'original (${Math.round(c.part * 100)} %) — nouvelle rédaction (${relances}/${MAX_RELANCES_CONSIGNE}).`);
+              onStep(`🔁 Refonte : ${c.reprises} phrase(s) du corps sur ${c.phrases} recopiées ou calquées sur l'original (${Math.round(c.part * 100)} %) — nouvelle rédaction (${relances}/${MAX_RELANCES_CONSIGNE}).`);
             }
             constatConsigne = { ...constatConsigne, relance: true, relances };
             currentUser = `${user}${repriseConsigne(mesure)}${repriseExclusionTexte}`;
