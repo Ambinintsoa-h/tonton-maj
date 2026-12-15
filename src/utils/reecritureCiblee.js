@@ -32,6 +32,8 @@
  *     aucun chiffre nouveau. Les noms propres et sigles restent ; aucun nom
  *     propre absent de l'article n'entre (règle 14 : aucune personne inventée).
  *   • MOT-CLÉ : présent avant, présent après.
+ *   • CASSE DES ANCRES : une ancre à majuscule qui ouvrait une phrase en ouvre
+ *     encore une, une ancre à minuscule ne passe pas en tête (voir `casseRompue`).
  *   • MIEUX, ou rien : un paragraphe n'est posé que s'il compte MOINS de phrases
  *     calquées qu'avant. Sinon l'ancien reste.
  * Jamais touchés : chapô (paragraphe entièrement en gras ou en italique),
@@ -83,6 +85,31 @@ const versTexte = (el) => {
 /** Le même texte, jetons retirés (`''`) ou rendus à leur ancre (`'ancre'`). */
 const sansJetons = (texte, liens, mode) => texte
   .replace(JETON, (_, n) => (mode === 'ancre' && liens[n - 1] ? liens[n - 1].ancre : ' '));
+
+/** Le jeton n° n ouvre-t-il une phrase ? Début du texte, ou juste après une ponctuation forte. */
+const ouvreUnePhrase = (texte, n) => {
+  const i = texte.indexOf(`[[${n}|`);
+  if (i < 0) return false;
+  const avant = texte.slice(0, i).trim();
+  return !avant || /[.!?…:]$/.test(avant);
+};
+const MAJUSCULE_DE_PHRASE = /^[A-ZÀ-ÖØ-Ý][a-zà-öø-ÿ]/;
+const MINUSCULE = /^[a-zà-öø-ÿ]/;
+
+/**
+ * UNE ANCRE GARDE SA CASSE, DONC SA PLACE DANS LA PHRASE. Relevé au premier lot
+ * en production (15/12/2026, article « fermette ») : trois liens dont l'ancre
+ * ouvrait une phrase ont été replacés au milieu — « font le charme de La fermette
+ * industrielle », « comment juger Les avantages et inconvénients… ». Le code remet
+ * l'ancre À L'IDENTIQUE (règle 9) : il ne peut pas lui retirer sa majuscule, il
+ * refuse donc le paragraphe. Même chose dans l'autre sens : une ancre à minuscule
+ * placée en tête ferait commencer la phrase par une minuscule.
+ */
+const casseRompue = (it, texte) => it.liens.some((l, i) => {
+  const avant = ouvreUnePhrase(it.texte, i + 1);
+  const apres = ouvreUnePhrase(texte, i + 1);
+  return (MAJUSCULE_DE_PHRASE.test(l.ancre) && avant && !apres) || (MINUSCULE.test(l.ancre) && !avant && apres);
+});
 
 const NOMBRE = /\d+(?:[.,]\d+)*/g;
 const nombresDe = (texte) => (String(texte).match(NOMBRE) || []).map((x) => x.replace(/,/g, '.')).sort();
@@ -183,7 +210,7 @@ ${modeles.map((m) => `- ${m}`).join('\n')}`;
 ## CE QUE LE CODE VÉRIFIE — un paragraphe qui manque une règle est refusé, l'ancien reste
 1. CONSTRUCTION NEUVE. Une phrase qui partage ${moitie} % de ses mots avec l'une des phrases d'origine citées sous le paragraphe est refusée. Remplacer quelques mots ne suffit pas : change le sujet, l'ordre des idées, le verbe ; coupe une phrase en deux, ou fonds-en deux en une.
 2. MÊMES FAITS, RIEN DE PLUS. Tous les chiffres du paragraphe, écrits en chiffres, à l'identique. Tous les noms propres et les sigles. Aucun fait, aucun chiffre, aucun nom, aucune personne nouvelle.
-3. LIENS. Un jeton [[n|ancre]] est un lien : recopie-le tel quel, une seule fois, là où il se lit naturellement, et garde les jetons d'un paragraphe dans leur ordre. N'en ajoute aucun, n'écris aucune adresse web.${motCle ? `
+3. LIENS. Un jeton [[n|ancre]] est un lien : recopie-le tel quel, une seule fois, là où il se lit naturellement, et garde les jetons d'un paragraphe dans leur ordre. L'ancre ne change pas, pas même sa première lettre : un jeton dont l'ancre commence par une majuscule reste en tête de phrase, un jeton à minuscule n'ouvre jamais une phrase. N'en ajoute aucun, n'écris aucune adresse web.${motCle ? `
 4. MOT-CLÉ. Quand le paragraphe contient « ${norm(motCle)} », garde l'expression telle quelle.` : ''}
 5. LONGUEUR comparable à celle du texte actuel. Aucune phrase de plus de ${MOTS_MAX_PHRASE} mots.
 6. TEXTE NU : ni HTML, ni Markdown. Même langue que le paragraphe.
@@ -207,6 +234,7 @@ export const lirePropositions = (brut) => {
 export const MOTIFS = {
   html: 'balise HTML ou Markdown dans le texte',
   liens: 'un lien manque, est en double, a été ajouté ou déplacé avant un autre',
+  ancre: 'un lien a changé de place dans sa phrase : son ancre garde sa majuscule ou sa minuscule',
   url: 'adresse web écrite dans le texte',
   chiffres: 'chiffres modifiés, ajoutés ou retirés',
   noms: 'nom propre ou sigle retiré',
@@ -224,6 +252,7 @@ const refus = (it, texte, prep) => {
   if (vus.length !== it.liens.length || vus.some((n, i) => n !== i + 1)) return 'liens';
   // Un crochet double qui n'est pas un jeton reconnu : jeton abîmé, il sortirait tel quel.
   if (/\[\[|\]\]/.test(texte.replace(JETON, ''))) return 'liens';
+  if (casseRompue(it, texte)) return 'ancre';
   const nu = sansJetons(texte, it.liens, '');
   const nuAvant = sansJetons(it.texte, it.liens, '');
   if (/https?:\/\/|www\./i.test(nu)) return 'url';
