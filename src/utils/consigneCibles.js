@@ -54,6 +54,26 @@
  * ou moins, une à 14 %, et les trois recopiées à 45 %, 61 % et 96 %.
  * Leçon gardée : le modèle vise exactement le contrôle qu'on lui décrit. La
  * consigne et la relance énoncent donc la MÊME règle que la mesure, chiffrée.
+ *
+ * ── « AJOUTE UN NOUVEAU H2 » N'EST PAS « CHANGE LES H2 » — cible `ajout` ───────
+ * Mesuré en production le 15/12/2026 (fosseseptique, MAJ ciblée, consigne
+ * « Enlèves les infos obsolètes et ajoutes un nouveau H2 »). « nouveau » comptait
+ * parmi les verbes de changement et « H2 » parmi les cibles : le code a compris
+ * « change les titres H2 », a jugé que 4 titres changés sur 7 ne suffisaient pas
+ * et a RELANCÉ la rédaction pour les réécrire. Résultat : 7 titres sur 7 réécrits
+ * sans que personne l'ait demandé, 65 phrases du corps sur 66 modifiées dans
+ * une MAJ dite ciblée — et AUCUN H2 ajouté (8 avant, 8 après). La consigne était
+ * à la fois mal lue et non vérifiée.
+ * Un ajout de section est donc une cible À PART : il ne demande pas de toucher
+ * aux titres existants, et il se vérifie en comptant — l'article doit compter au
+ * moins un titre H2 de plus qu'à l'origine. Mesurée seulement en MAJ ciblée
+ * (`agentQat.js`) : une refonte refait son plan, le compte n'y prouve rien.
+ *
+ * ── LA CONSIGNE EST RELUE À LA FIN DU MESSAGE — `rappelConsigne` ──────────────
+ * Elle n'était écrite qu'à la fin du prompt SYSTÈME, avant l'article, l'audit et
+ * les sources : des dizaines de milliers de caractères la séparaient de la
+ * rédaction. Même leçon de place que `consigneRefonte` ci-dessous — ce qui est
+ * écrit loin de la fin du message n'est pas lu.
  */
 
 /**
@@ -73,6 +93,8 @@ const MIN_CARS_PARAGRAPHE = 80;
 
 /** Le corps du texte : cible posée par l'ampleur (refonte), jamais par la consigne. */
 export const CIBLE_CORPS = 'corps';
+/** Une section H2 à AJOUTER : la consigne demande du neuf, pas de changer l'existant. */
+export const CIBLE_AJOUT = 'ajout';
 /**
  * Part des phrases du corps au-dessus de laquelle une refonte a recopié l'article
  * au lieu de le réécrire. Un quart : très au-dessus d'une refonte saine (3 % ou
@@ -135,10 +157,29 @@ const CIBLES = [
   { cle: 'intro', re: /\b(?:intro|introduction)\b/ },
 ];
 
+/* ── Une section à AJOUTER : « ajoute un nouveau H2 », « crée une section sur… » ──
+ * Le motif est ÉTROIT, exprès : un verbe d'ajout dont le complément direct est
+ * une section. « Ajoute le mot-clé dans les H2 » n'en est pas un — les H2 y sont
+ * le lieu, pas l'objet : la consigne demande bien de toucher aux titres. */
+const VERBE_AJOUT = /\b(?:ajout\w*|rajout\w*|inser\w*|cree\w*)\b/;
+// Des mots de niveau H2 seulement : c'est en H2 que l'ajout se compte. « Ajoute des
+// sous-titres » peut vouloir des H3 — non vérifiable ici, donc non retenu.
+const UNE_SECTION = '(?:un|une|des|de|d|deux|trois|quatre|quelques|plusieurs|\\d+)\\s+'
+  + '(?:(?:nouveau|nouvel|nouvelle|nouveaux|nouvelles|autre|autres)\\s+)?'
+  + '(?:(?:titres?\\s+)?h2|sections?|parties?|chapitres?)\\b';
+const AJOUT_SECTION = new RegExp(`${VERBE_AJOUT.source}\\s+${UNE_SECTION}`);
+/** Suite d'une énumération : « ajoute un tableau ET un nouveau H2 ». */
+const SUITE_SECTION = new RegExp(`^\\s*${UNE_SECTION}`);
+/** Un vrai verbe de changement — sans « nouveau », « différent », qui qualifient aussi un ajout. */
+const VERBE_CHANGE_NET = /\b(?:chang\w*|modifi\w*|reecri\w*|reformul\w*|refai\w*|renouvel\w*|retravaill\w*|repens\w*|actualis\w*|mets?\s+a\s+jour|mettez\s+a\s+jour|rework\w*)\b/;
+
 /**
- * Ce que la consigne demande de CHANGER parmi : titres H2, chapô, introduction.
+ * Ce que la consigne demande parmi : CHANGER les titres H2, le chapô,
+ * l'introduction ; AJOUTER une section H2 (`CIBLE_AJOUT`).
  * Les négations (« garde les H2 », « ne change pas l'intro ») retirent la cible.
- * @returns {Array<'titres'|'chapo'|'intro'>}
+ * Un ajout de section ne vise JAMAIS les titres existants : « ajoute un nouveau
+ * H2 » rend `['ajout']`, pas `['titres']` (voir l'en-tête, 15/12/2026).
+ * @returns {Array<'titres'|'chapo'|'intro'|'ajout'>}
  */
 export const detecterCibles = (consigne = '') => {
   const texte = sansAccents(String(consigne || '')).toLowerCase()
@@ -147,17 +188,33 @@ export const detecterCibles = (consigne = '') => {
     .replace(/\b(?:meta\s+)?titre\s+(?:seo|de\s+la\s+page|h1)\b/g, ' ')
     .replace(/\bh1\b/g, ' ');
   const trouvees = new Set();
-  texte.split(/[.;,\n]|\bmais\b/).forEach((proposition) => {
-    let nie = false;
-    proposition.split(/\bet\b/).forEach((segment) => {
-      if (NEGATION.test(segment)) nie = true;
-      else if (VERBE_CHANGE.test(segment)) nie = false;
-      CIBLES.forEach(({ cle, re }) => {
-        if (re.test(segment) && !nie) trouvees.add(cle);
+  texte.split(/[.;\n]|\bmais\b/).forEach((phrase) => {
+    // « ajoute un tableau, un nouveau H2 » : l'ajout court dans la phrase jusqu'au
+    // prochain verbe de changement ou à la prochaine négation.
+    let ajoutEnCours = false;
+    phrase.split(',').forEach((proposition) => {
+      let nie = false;
+      proposition.split(/\bet\b/).forEach((segment) => {
+        const verbeAjout = VERBE_AJOUT.test(segment);
+        if (NEGATION.test(segment) || VERBE_CHANGE_NET.test(segment)) ajoutEnCours = false;
+        const section = AJOUT_SECTION.test(segment)
+          || (ajoutEnCours && !verbeAjout && SUITE_SECTION.test(segment));
+        if (verbeAjout) ajoutEnCours = true;
+
+        if (NEGATION.test(segment)) nie = true;
+        else if (VERBE_CHANGE.test(segment)) nie = false;
+        // Niée ICI seulement : « garde les H2 et ajoute une section » demande bien
+        // la section, alors que la négation des H2 court encore sur la proposition.
+        if (section && !NEGATION.test(segment)) trouvees.add(CIBLE_AJOUT);
+        CIBLES.forEach(({ cle, re }) => {
+          // La section à ajouter n'est pas un titre à changer.
+          if (section && cle === 'titres') return;
+          if (re.test(segment) && !nie) trouvees.add(cle);
+        });
       });
     });
   });
-  return ['titres', 'chapo', 'intro'].filter((c) => trouvees.has(c));
+  return ['titres', 'chapo', 'intro', CIBLE_AJOUT].filter((c) => trouvees.has(c));
 };
 
 /* ─────────────────────────── Extraction dans le HTML ─────────────────────────── */
@@ -171,6 +228,19 @@ const racine = (html) => {
 
 const titresH2 = (root) => [...root.querySelectorAll('h2')]
   .map((h) => h.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+
+/** Titres de résumé : un « En bref » ajouté n'est pas la section que la consigne demande. */
+const TITRE_RESUME = /^(?:en bref|a retenir|l essentiel|ce qu il faut retenir|points? cles?|resume)\b/;
+
+/**
+ * Les titres H2 qui portent une vraie section : ni FAQ, ni sommaire, ni résumé.
+ * C'est sur eux que se compte un ajout (`CIBLE_AJOUT`) — une FAQ ou un TL;DR
+ * posés par les standards d'une MAJ ne sont pas « le nouveau H2 » de la consigne.
+ */
+const titresDeFond = (root) => titresH2(root).filter((t) => {
+  const n = sansAccents(t).toLowerCase().replace(/[’'`]/g, ' ').trim();
+  return !TITRE_STRUCTUREL.test(n) && !TITRE_RESUME.test(n);
+});
 
 /**
  * Les deux premiers paragraphes rédigés avant le premier H2 : chapô puis
@@ -341,13 +411,15 @@ export const reprisesDuCorps = (originalHtml, nouveauHtml) => {
  * @returns {{
  *   cibles: string[],
  *   mesures: {chapo?:number, intro?:number, titres?:{eligibles:number, changes:number},
+ *             ajout?:{avant:number, apres:number},
  *             corps?:{phrases:number, reprises:number, part:number}},
  *   insuffisantes: string[],
- *   originaux: {chapo?:string, intro?:string, titres?:string[],
+ *   originaux: {chapo?:string, intro?:string, titres?:string[], ajout?:string[],
  *               corps?:Array<{avant:string, apres:string}>},
  *   score: number
- * }} `score` : plus il est bas, plus l'article s'éloigne de l'original (sert à
- * choisir entre deux générations).
+ * }} `score` : plus il est bas, mieux la génération répond à ce qui est mesuré
+ * (elle s'éloigne de l'original, ou porte la section demandée) — il sert à choisir
+ * entre deux générations.
  */
 export const mesurerCibles = (originalHtml, nouveauHtml, cibles = []) => {
   const vide = { cibles: [], mesures: {}, insuffisantes: [], originaux: {}, score: 0 };
@@ -381,6 +453,18 @@ export const mesurerCibles = (originalHtml, nouveauHtml, cibles = []) => {
       res.score += 1 - changes / to.length;
       if (changes / to.length < PART_MIN_TITRES_CHANGES) res.insuffisantes.push('titres');
     }
+  }
+
+  // Une section à AJOUTER : l'article compte au moins un titre H2 de fond de plus.
+  // Des titres seulement renommés laissent le compte inchangé — c'est le cas mesuré.
+  if (cibles.includes(CIBLE_AJOUT)) {
+    const avant = titresDeFond(o);
+    const apres = titresDeFond(n);
+    const manque = apres.length <= avant.length;
+    res.mesures.ajout = { avant: avant.length, apres: apres.length };
+    res.originaux.ajout = avant;
+    res.score += manque ? 1 : 0;
+    if (manque) res.insuffisantes.push(CIBLE_AJOUT);
   }
 
   if (cibles.includes(CIBLE_CORPS)) {
@@ -467,6 +551,28 @@ rien. Les autres règles restent les mêmes.`;
 };
 
 /**
+ * Bloc de relance quand la consigne demandait d'AJOUTER une section et que
+ * l'article n'en compte pas une de plus. Il ne dit jamais « réécris » : le cas
+ * mesuré (15/12/2026) est justement une relance qui a fait réécrire tous les
+ * titres d'une MAJ ciblée sans rien ajouter.
+ */
+const repriseAjout = (mesure) => {
+  const { avant, apres } = mesure.mesures.ajout;
+  const titres = (mesure.originaux.ajout || []).map((t) => `    « ${t} »`).join('\n');
+  return `
+
+## ═══ REPRISE — LA SECTION DEMANDÉE PAR LA CONSIGNE N'A PAS ÉTÉ AJOUTÉE ═══
+La génération précédente a été REJETÉE : la consigne de l'équipe demandait
+d'AJOUTER une section H2, et l'article en compte ${apres} contre ${avant} à l'origine — pas une
+de plus. Renommer ou réécrire un titre existant n'est pas un ajout.
+Reprends la rédaction et AJOUTE une section H2 NEUVE : un titre qui ne figure pas
+dans la liste ci-dessous, suivi de ses paragraphes, à l'endroit le plus logique.
+Les sections d'origine restent toutes là : la nouvelle s'y AJOUTE, elle n'en
+remplace aucune.${titres ? ` Titres H2 d'origine :\n${titres}` : ''}
+Le reste de l'article suit les mêmes règles qu'avant.`;
+};
+
+/**
  * Bloc ajouté au message utilisateur de la relance : il nomme ce qui est resté
  * trop proche, donne le texte d'origine à NE PAS reprendre, et rappelle que le
  * reste de la génération (liens, structure) ne bouge pas.
@@ -475,8 +581,9 @@ export const repriseConsigne = (mesure) => {
   const insuffisantes = mesure.insuffisantes || [];
   // Les passages NOMMÉS par la consigne et le CORPS d'une refonte n'ont pas la même
   // origine : deux blocs, pour ne jamais écrire « la consigne demandait » à propos
-  // d'une refonte lancée sans consigne.
-  const lignes = insuffisantes.filter((cle) => cle !== CIBLE_CORPS).map((cle) => {
+  // d'une refonte lancée sans consigne. Une section à AJOUTER a le sien aussi : lui
+  // écrire « RÉÉCRIS POUR DE BON » ferait réécrire ce que personne n'a demandé.
+  const lignes = insuffisantes.filter((cle) => cle !== CIBLE_CORPS && cle !== CIBLE_AJOUT).map((cle) => {
     if (cle === 'titres') {
       const { eligibles, changes } = mesure.mesures.titres;
       return `- les TITRES H2 : seulement ${changes} titre(s) sur ${eligibles} ont changé. Titres d'origine à ne PAS reprendre :\n${mesure.originaux.titres.map((t) => `    « ${t} »`).join('\n')}`;
@@ -495,5 +602,85 @@ Réécrire, ce n'est pas remplacer quelques mots par des synonymes : nouvelle
 formulation, nouvelle accroche, nouvelles phrases, nouvel angle (les faits, les
 chiffres et les liens restent exacts). Le reste de l'article suit les mêmes
 règles qu'avant.` : '';
-  return `${blocConsigne}${insuffisantes.includes(CIBLE_CORPS) ? repriseCorps(mesure) : ''}`;
+  return `${blocConsigne}${insuffisantes.includes(CIBLE_AJOUT) ? repriseAjout(mesure) : ''}${insuffisantes.includes(CIBLE_CORPS) ? repriseCorps(mesure) : ''}`;
+};
+
+/* ───────────────────── La consigne, relue à la fin du message ───────────────────── */
+
+/** Ce que la consigne ne change PAS à l'ampleur retenue, dit dans les mots de chacune. */
+const PORTEE_CONSIGNE = {
+  ciblee: `C'est une MAJ CIBLÉE : en dehors de ce que la consigne demande et des corrections
+prévues plus haut (données périmées ou fausses, standards d'une mise à jour), le
+texte d'origine reste tel quel — titres compris.`,
+  refonte: `C'est une REFONTE : la consigne S'AJOUTE à la réécriture complète de l'article,
+elle ne la limite pas aux passages qu'elle nomme.`,
+  restructuration: `C'est une RESTRUCTURATION : la consigne s'applique en plus du nouveau plan.`,
+};
+
+/**
+ * Bloc placé À LA FIN du message utilisateur quand une ligne de lot porte une
+ * consigne : son texte, mot pour mot, puis la façon de l'exécuter.
+ *
+ * La consigne n'était écrite qu'à la fin du prompt SYSTÈME — avant l'article
+ * d'origine, les liens, l'audit et les sources. Constat du 15/12/2026, relayé par
+ * l'équipe : « la consigne ne pèse pas lourd », en MAJ ciblée comme en refonte.
+ * Le cas mesuré est dans l'en-tête (« ajoutes un nouveau H2 » : aucun H2 ajouté).
+ * Trois choses y sont dites, parce que chacune a manqué :
+ *   • une demande par verbe, et TOUTES sont exécutées ;
+ *   • ajouter n'est pas renommer ; changer n'est pas remplacer trois mots ;
+ *   • ce que la consigne ne change pas à l'ampleur (une MAJ ciblée garde le reste,
+ *     une refonte réécrit tout de même tout).
+ * Le compte rendu demandé dans `notes_redaction` est affiché au rédacteur : il
+ * voit ce que le modèle dit avoir fait, demande par demande.
+ * Aucun appel de plus : c'est du texte dans le message de la rédaction.
+ *
+ * LES INSTRUCTIONS TIRÉES DE LA CONSIGNE (`detail`, 15/12/2026). Quand la lecture
+ * de la consigne a réussi (`consignePlan.js`), ses instructions numérotées sont
+ * écrites ici, sous le texte du rédacteur : le modèle n'a plus à la découper
+ * lui-même. La consigne reste l'autorité — c'est dit — et sans `detail` le bloc
+ * est celui d'avant, à l'octet près.
+ *
+ * @param {string} consigne texte saisi sur la ligne (déjà borné par l'appelant)
+ * @param {'ciblee'|'refonte'|'restructuration'|string} [depth] ampleur retenue
+ * @param {string} [detail] instructions numérotées (`blocInstructions`), ou ''
+ * @returns {string} '' quand il n'y a pas de consigne
+ */
+export const rappelConsigne = (consigne = '', depth = '', detail = '') => {
+  const texte = String(consigne || '').trim();
+  if (!texte) return '';
+  // `hasOwnProperty`, pas un simple accès : `{…}['constructor']` rend une FONCTION.
+  const portee = Object.prototype.hasOwnProperty.call(PORTEE_CONSIGNE, depth) ? `\n${PORTEE_CONSIGNE[depth]}` : '';
+  const instructions = String(detail || '').trim();
+  const execution = instructions
+    ? `Un rédacteur a écrit cette consigne pour CET article : c'est ce qu'il vérifiera
+en premier. Elle a été lue à la lumière de l'article : les instructions numérotées
+ci-dessous en sont le détail. Exécute CHACUNE. En faire une ne dispense pas des
+autres. En cas d'écart entre une instruction et la consigne, la consigne l'emporte.
+${instructions}
+`
+    : `Un rédacteur a écrit cette consigne pour CET article : c'est ce qu'il vérifiera
+en premier. Découpe-la en demandes — une par verbe — et exécute CHACUNE. En
+faire une ne dispense pas des autres.`;
+  const compteRendu = instructions
+    ? `Dans notes_redaction, commence par une ligne « Consigne : » qui dit, numéro par
+numéro, ce que tu as fait (par exemple : 1. H2 ajouté « … »). Une instruction que
+tu n'as pas pu exécuter y est dite, avec la raison.`
+    : `Dans notes_redaction, commence par une ligne « Consigne : » qui dit, demande par
+demande, ce que tu as fait (par exemple : H2 ajouté « … »). Une demande que tu
+n'as pas pu exécuter y est dite, avec la raison.`;
+  return `
+
+## ═══ CONSIGNE DE L'ÉQUIPE — À EXÉCUTER DEMANDE PAR DEMANDE ═══
+${texte}
+
+${execution}
+- AJOUTER (un H2, une section, un paragraphe, un tableau…) : l'élément est NEUF et
+  vient EN PLUS de ceux de l'article d'origine. Renommer ou réécrire un élément
+  existant n'est pas un ajout.
+- CHANGER, RÉÉCRIRE (les titres, l'introduction, des paragraphes…) : de nouvelles
+  phrases, pas les mêmes habillées de synonymes.
+- RETIRER, ENLEVER (une information périmée, un passage…) : cela disparaît de
+  l'article, partout où cela figure.${portee}
+Seul le verrou des liens passe avant elle.
+${compteRendu}`;
 };

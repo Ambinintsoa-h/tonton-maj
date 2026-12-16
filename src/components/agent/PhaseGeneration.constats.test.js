@@ -112,6 +112,36 @@ describe('ce qui ne doit PAS s\'afficher', () => {
     expect(screen.queryByText(/demandait de changer/)).not.toBeInTheDocument();
   });
 
+  // LA CONSIGNE DEMANDAIT UNE SECTION DE PLUS (15/12/2026). Cas mesuré en
+  // production : « ajoutes un nouveau H2 » en MAJ ciblée, 8 titres avant, 8 après
+  // — et rien ne le disait au rédacteur.
+  it('une section demandée et toujours absente est DITE, avec les deux comptes', () => {
+    avec({ constatConsigne: {
+      cibles: ['ajout'], relance: true, relances: 2,
+      apres: { insuffisantes: ['ajout'], mesures: { ajout: { avant: 7, apres: 7 } } },
+    } });
+    expect(screen.getByText(/La consigne demandait d'ajouter une section H2 : l'article en compte 7 contre 7 à l'origine, malgré 2 reprise\(s\) automatique\(s\)\. À ajouter en relecture\./)).toBeInTheDocument();
+    // Jamais la phrase des passages « restés trop proches » : rien n'était à changer.
+    expect(screen.queryByText(/demandait de changer/)).not.toBeInTheDocument();
+  });
+
+  it('la section ajoutée (avec ou sans reprise) n\'affiche rien', () => {
+    avec({ constatConsigne: {
+      cibles: ['ajout'], relance: true, relances: 1,
+      apres: { insuffisantes: [], mesures: { ajout: { avant: 7, apres: 8 } } },
+    } });
+    expect(screen.queryByText(/demandait d'ajouter/)).not.toBeInTheDocument();
+  });
+
+  it('titres restés proches ET section absente : deux lignes, chacune pour son défaut', () => {
+    avec({ constatConsigne: {
+      cibles: ['titres', 'ajout'], relance: true, relances: 2,
+      apres: { insuffisantes: ['titres', 'ajout'], mesures: { titres: { eligibles: 7, changes: 2 }, ajout: { avant: 7, apres: 7 } } },
+    } });
+    expect(screen.getByText(/demandait de changer les titres H2 : resté/)).toBeInTheDocument();
+    expect(screen.getByText(/demandait d'ajouter une section H2/)).toBeInTheDocument();
+  });
+
   // UNE REFONTE QUI A RECOPIÉ L'ARTICLE (15/12/2026). Quatre articles de lot sont
   // arrivés en relecture étiquetés « refonte » avec jusqu'à 94 % de phrases
   // reprises de l'original ; le rédacteur l'a découvert en comparant avec le site.
@@ -193,5 +223,58 @@ describe('ce qui ne doit PAS s\'afficher', () => {
     } });
     expect(screen.queryByText(/Réécriture ciblée :/)).not.toBeInTheDocument();
     expect(screen.getByText(/Refonte peu réécrite/)).toBeInTheDocument();
+  });
+});
+
+// ── CE QUE TONTON A COMPRIS DE LA CONSIGNE DE LA LIGNE (15/12/2026) ────────────
+// La consigne d'un lot est lue par l'IA et transformée en instructions avant
+// l'audit ; le code y ajoute la part de l'audit. Le rédacteur n'a pas saisi ces
+// instructions : il doit pouvoir les lire.
+describe('la consigne de la ligne, telle que Tonton l\'a lue', () => {
+  const PLAN = {
+    consigne: 'Enlèves les infos obsolètes et ajoutes un nouveau H2',
+    instructions: [
+      { type: 'retirer', cible: 'paragraphes', ou: 'tout l\'article', quoi: 'Retirer les mentions datées.', extrait: 'Enlèves les infos obsolètes', passages: [] },
+      { type: 'ajouter', cible: 'section', ou: 'avant la FAQ', quoi: 'Ajouter une section H2 sur le coût.', extrait: 'ajoutes un nouveau H2', passages: [] },
+    ],
+    rapport: { proposees: 2, retenues: 2, rejets: {} },
+    audit: { quota: 1, total: 8, actions: [{ priority: 'P1', texte: 'Ajouter un TL;DR après l\'intro' }] },
+  };
+
+  it('la consigne, ses instructions numérotées et la part de l\'audit sont affichées', () => {
+    avec({ planConsigne: PLAN });
+    expect(screen.getByText(/Consigne de la ligne — ce que Tonton en a compris/)).toBeInTheDocument();
+    expect(screen.getByText(/« Enlèves les infos obsolètes et ajoutes un nouveau H2 »/)).toBeInTheDocument();
+    expect(screen.getByText('[RETIRER — paragraphes] Retirer les mentions datées. (Où : tout l\'article)')).toBeInTheDocument();
+    expect(screen.getByText('[AJOUTER — section H2] Ajouter une section H2 sur le coût. (Où : avant la FAQ)')).toBeInTheDocument();
+    expect(screen.getByText(/Audit en complément : 1 action\(s\) sur 8 — « Ajouter un TL;DR après l'intro »\./)).toBeInTheDocument();
+    expect(screen.getByText(/elles ne doivent rien demander que la consigne ne demande pas/)).toBeInTheDocument();
+  });
+
+  it('lecture en échec : dit, avec le motif — la consigne est partie telle quelle', () => {
+    avec({ planConsigne: { consigne: PLAN.consigne, instructions: [], rapport: { proposees: 0, retenues: 0, rejets: {}, echec: 'appel en échec (529)' }, audit: null } });
+    expect(screen.getByText(/Consigne de la ligne — ce que Tonton en a compris/)).toBeInTheDocument();
+    expect(screen.getByText(/n'a rien rendu d'exploitable\s+\(appel en échec \(529\)\)\s*:\s+la consigne est partie telle quelle à la rédaction/)).toBeInTheDocument();
+    expect(screen.queryByText(/Audit en complément/)).not.toBeInTheDocument();
+  });
+
+  it('aucune action d\'audit retenue : c\'est dit, sans liste vide', () => {
+    avec({ planConsigne: { ...PLAN, audit: { quota: 1, total: 2, actions: [] } } });
+    expect(screen.getByText(/Audit en complément : 0 action\(s\) sur 2\./)).toBeInTheDocument();
+  });
+
+  it('article sans consigne de ligne (écran interactif, lot sans consigne, article ancien) : aucun bloc', () => {
+    avec({});
+    expect(screen.queryByText(/Consigne de la ligne/)).not.toBeInTheDocument();
+    avec({ planConsigne: null });
+    expect(screen.queryByText(/Consigne de la ligne/)).not.toBeInTheDocument();
+    avec({ planConsigne: { instructions: [] } });          // forme inattendue : pas de texte de consigne
+    expect(screen.queryByText(/Consigne de la ligne/)).not.toBeInTheDocument();
+  });
+
+  it('le bloc n\'empêche pas les constats sur le texte produit', () => {
+    avec({ planConsigne: PLAN, phrasesLongues: [{ mots: 25 }] });
+    expect(screen.getByText(/Consigne de la ligne/)).toBeInTheDocument();
+    expect(screen.getByText(/1 phrase\(s\) de plus de/)).toBeInTheDocument();
   });
 });

@@ -316,6 +316,60 @@ describe('runQatRewrite — consigne = fil conducteur', () => {
     });
   });
 
+  // ── LA CONSIGNE EST RELUE À LA FIN DU MESSAGE (15/12/2026) ──────────────────
+  // Elle n'était écrite qu'à la fin du prompt système, loin au-dessus de l'article,
+  // de l'audit et des sources. Retour de l'équipe après des essais en production :
+  // « la consigne ne pèse pas lourd », en MAJ ciblée comme en refonte.
+  describe('la consigne est relue à la fin du message utilisateur', () => {
+    const CONSIGNE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+    const lot = (depth) => lancer({ instruction: CONSIGNE, consigneFilConducteur: true, depth });
+
+    test('MAJ ciblée : le texte de la consigne est dans le message, APRÈS l\'audit et les contraintes', async () => {
+      const { message } = await lot('ciblee');
+      const rappel = message.indexOf('CONSIGNE DE L\'ÉQUIPE — À EXÉCUTER DEMANDE PAR DEMANDE');
+      expect(rappel).toBeGreaterThan(-1);
+      expect(message.slice(rappel)).toContain(CONSIGNE);
+      expect(rappel).toBeGreaterThan(message.indexOf('CONCLUSIONS DE L\'AUDIT'));
+      expect(rappel).toBeGreaterThan(message.indexOf('AUCUNE phrase de plus de 20 mots'));
+      // Rien d'autre après elle que la règle des personnes et la demande du JSON.
+      expect(message.indexOf('AUCUNE PERSONNE INVENTÉE')).toBeGreaterThan(rappel);
+      expect(message.indexOf('Produis maintenant le JSON')).toBeGreaterThan(rappel);
+      expect(message).toMatch(/C'est une MAJ CIBLÉE/);
+    });
+
+    test('refonte : même bloc, après le contrôle de réécriture, et la consigne ne limite pas la refonte', async () => {
+      const { message } = await lot('refonte');
+      const rappel = message.indexOf('À EXÉCUTER DEMANDE PAR DEMANDE');
+      expect(rappel).toBeGreaterThan(message.indexOf('CONTRÔLE DE RÉÉCRITURE'));
+      expect(message.slice(rappel)).toContain(CONSIGNE);
+      expect(message).toMatch(/la consigne S'AJOUTE à la réécriture complète/);
+      expect(message).not.toMatch(/C'est une MAJ CIBLÉE/);
+    });
+
+    test('le bloc du prompt système ne bouge pas : la consigne y reste, avec son cadrage', async () => {
+      const { systeme } = await lot('ciblee');
+      expect(systeme).toMatch(/FIL CONDUCTEUR DE CETTE MAJ/);
+      expect(systeme).toContain(CONSIGNE);
+      expect(systeme).not.toMatch(/À EXÉCUTER DEMANDE PAR DEMANDE/);
+    });
+
+    test('écran interactif (pas de fil conducteur) : message INCHANGÉ, aucun rappel', async () => {
+      const { message } = await lancer({ instruction: 'Directives rédigées d\'après l\'audit.', depth: 'ciblee' });
+      expect(message).not.toMatch(/À EXÉCUTER DEMANDE PAR DEMANDE/);
+      expect(message).not.toContain('Directives rédigées');
+    });
+
+    test('ligne de lot SANS consigne : aucun rappel', async () => {
+      const { message } = await lancer({ instruction: '', consigneFilConducteur: true, depth: 'refonte' });
+      expect(message).not.toMatch(/À EXÉCUTER DEMANDE PAR DEMANDE/);
+    });
+
+    test('le rappel n\'entre jamais dans le socle mis en cache', async () => {
+      const { systeme } = await lot('refonte');
+      expect(JSON.parse(systeme)[0].text).not.toContain(CONSIGNE);
+    });
+  });
+
   test('le socle système (mis en cache) n\'est PAS touché par le fil conducteur', async () => {
     const a = await lancer({ instruction: 'X.', consigneFilConducteur: true });
     callClaudeWithProgress.mockClear();
@@ -712,6 +766,266 @@ describe('runQatRewrite — la consigne nommée est vérifiée, puis relancée (
 // « réécris l'intégralité » ; rien ne vérifiait. La cible `corps` est posée par
 // l'AMPLEUR (refonte), consigne ou pas — jamais sur une MAJ ciblée, dont le texte
 // est justement censé rester.
+// ── « AJOUTE UN NOUVEAU H2 » N'EST PAS « CHANGE LES H2 » (15/12/2026) ──────────
+// Cas mesuré en production (fosseseptique, MAJ ciblée, consigne ci-dessous) : le
+// code a lu « change les titres H2 », a relancé pour les réécrire — 7 titres sur 7
+// réécrits sans que personne l'ait demandé — et aucun H2 n'a été ajouté.
+describe('runQatRewrite — la consigne demande une section de plus : comptée, puis relancée', () => {
+  const CONSIGNE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+  const P1 = 'Fondée en 1976 aux États-Unis et implantée en France via Ticketnet en 1997, la plateforme distribue des millions de places.';
+  const P2 = 'Acheter une place de concert sur une billetterie en ligne semble d’une simplicité enfantine, mais le parcours reste complexe pour beaucoup.';
+  const SOURCE = `<p>${P1}</p><p>${P2}</p>`
+    + '<h2>Ticketnet, entité française</h2><p>a</p><h2>Compte et inscription</h2><p>b</p>'
+    + '<h2>Transférer un billet</h2><p>c</p><h2>Sécurité et tarification</h2><p>d</p><h2>FAQ</h2><p>e</p>';
+  // Ce que le modèle a rendu en production : chaque titre renommé, aucun ajouté.
+  const RENOMME = SOURCE
+    .replace('Ticketnet, entité française', 'Qui se cache derrière la billetterie')
+    .replace('Compte et inscription', 'Créer son profil client')
+    .replace('Transférer un billet', 'Passer un billet à un ami')
+    .replace('Sécurité et tarification', 'Prix dynamiques et protection');
+  // Ce que la consigne demande : les sections d'origine, plus une.
+  const AVEC_AJOUT = SOURCE.replace('<h2>FAQ</h2>', '<h2>Les recours en cas d\'annulation</h2><p>z</p><h2>FAQ</h2>');
+
+  const lancer = async (generations, extra = {}) => {
+    const file = [...generations];
+    callClaudeWithProgress.mockImplementation(async (...args) => {
+      if (/Mise en gras/i.test(String(args[4] || ''))) return reply({ passages: [] });
+      return reply(file.shift());
+    });
+    const steps = [];
+    const r = await runQatRewrite({
+      ...baseArgs(SOURCE), depth: 'ciblee', consigneFilConducteur: true, instruction: CONSIGNE,
+      onStep: (m) => steps.push(m), ...extra,
+    });
+    return { ...r, steps };
+  };
+  const gen = (html) => ({ h1: 'T', article_html: html, mot_cle_retenu: 'x' });
+  const promptDe = (i) => callClaudeWithProgress.mock.calls
+    .filter(([, , , , label]) => !/Mise en gras|Réécriture ciblée/i.test(String(label || '')))[i][1].messages[0].content;
+
+  test('la section est ajoutée du premier coup : un seul appel, et les titres d\'origine ne sont PAS à changer', async () => {
+    const { article, steps } = await lancer([gen(AVEC_AJOUT)]);
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatConsigne.cibles).toEqual(['ajout']);
+    expect(article.constatConsigne.relance).toBe(false);
+    expect(article.constatConsigne.apres.mesures.ajout).toEqual({ avant: 4, apres: 5 });
+    // L'ancien défaut : « titres » comptait parmi les cibles, et des titres gardés relançaient.
+    expect(steps.join('\n')).not.toMatch(/demandait de changer/);
+    expect(article.html).toContain('Compte et inscription');
+  });
+
+  test('titres renommés, aucune section en plus : UNE relance, qui demande l\'ajout et non une réécriture', async () => {
+    const { article, steps } = await lancer([gen(RENOMME), gen(AVEC_AJOUT)]);
+    expect(appelsGeneration()).toBe(2);
+    const second = promptDe(1);
+    expect(second).toMatch(/LA SECTION DEMANDÉE PAR LA CONSIGNE N'A PAS ÉTÉ AJOUTÉE/);
+    expect(second).toMatch(/en compte 4 contre 4 à l'origine/);
+    expect(second).toContain('Compte et inscription');
+    expect(second).not.toMatch(/RÉÉCRIS POUR DE BON/);
+    expect(second).not.toMatch(/les TITRES H2 : seulement/);
+    expect(steps.join('\n')).toMatch(/demandait d'ajouter une section H2 : l'article en compte 4 contre 4/);
+    expect(article.html).toContain('Les recours en cas d\'annulation');
+    expect(article.constatConsigne.retenue).toBe('reprise');
+    expect(article.constatConsigne.apres.insuffisantes).toEqual([]);
+    expect(steps.join('\n')).toMatch(/Après reprise, la consigne est appliquée\./);
+  });
+
+  test('jamais plus de deux relances, et le manque est dit sans « trop proche de l\'original »', async () => {
+    const { article, steps } = await lancer([gen(RENOMME), gen(SOURCE), gen(RENOMME)]);
+    expect(appelsGeneration()).toBe(3);
+    expect(article.constatConsigne.relances).toBe(2);
+    expect(article.constatConsigne.apres.insuffisantes).toEqual(['ajout']);
+    const journal = steps.join('\n');
+    expect(journal).toMatch(/la section H2 demandée par la consigne n'est toujours pas ajoutée/);
+    expect(journal).not.toMatch(/encore trop proche de l'original/);
+  });
+
+  test('le premier message porte déjà la consigne en fin de message, sans bloc de reprise', async () => {
+    await lancer([gen(AVEC_AJOUT)]);
+    expect(promptDe(0)).toMatch(/À EXÉCUTER DEMANDE PAR DEMANDE/);
+    expect(promptDe(0)).not.toMatch(/REPRISE —/);
+  });
+
+  test('REFONTE : le compte des sections n\'est pas jugé — une refonte refait son plan', async () => {
+    const { article } = await lancer([gen(RENOMME)], { depth: 'refonte' });
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatConsigne.cibles).toEqual(['corps']);
+    // …mais la demande reste écrite au modèle.
+    expect(promptDe(0)).toContain(CONSIGNE);
+  });
+
+  test('changer les titres ET ajouter une section : les deux sont vérifiés', async () => {
+    const tout = RENOMME.replace('<h2>FAQ</h2>', '<h2>Les recours en cas d\'annulation</h2><p>z</p><h2>FAQ</h2>');
+    const { article } = await lancer([gen(AVEC_AJOUT), gen(tout)], { instruction: 'Change les H2 et ajoute une section sur les recours' });
+    expect(article.constatConsigne.cibles).toEqual(['titres', 'ajout']);
+    expect(appelsGeneration()).toBe(2);          // 1re : section ajoutée mais titres gardés
+    expect(promptDe(1)).toMatch(/les TITRES H2 : seulement 0 titre\(s\) sur 4/);
+    expect(promptDe(1)).not.toMatch(/SECTION DEMANDÉE/);
+    expect(article.constatConsigne.apres.insuffisantes).toEqual([]);
+  });
+
+  test('écran interactif (pas de fil conducteur) : rien n\'est compté', async () => {
+    const { article } = await lancer([gen(RENOMME)], { consigneFilConducteur: false });
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatConsigne).toBeNull();
+  });
+});
+
+// ── LA CONSIGNE LUE EN INSTRUCTIONS, ET LE MÉLANGE 70 / 30 (15/12/2026) ─────────
+// Décision d'Andrianina : la consigne d'une ligne est lue à la lumière de l'article
+// AVANT l'audit (`consignePlan.js`), et la rédaction reçoit ses instructions plus
+// la part de l'audit (« 3 actions pour 7 instructions »). Ici : ce que la
+// rédaction en fait — le message, l'en-tête de l'audit, et ce que le code mesure.
+describe('runQatRewrite — la consigne lue en instructions (plan) et le mélange 70 / 30', () => {
+  const CONSIGNE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+  const SOURCE = '<p>Fondée en 1976 aux États-Unis et implantée en France via Ticketnet en 1997, la plateforme distribue des millions de places.</p>'
+    + '<p>Acheter une place de concert sur une billetterie en ligne semble d’une simplicité enfantine, mais le parcours reste complexe pour beaucoup.</p>'
+    + '<h2>Ticketnet, entité française</h2><p>a</p><h2>Compte et inscription</h2><p>b</p>'
+    + '<h2>Transférer un billet</h2><p>c</p><h2>Sécurité et tarification</h2><p>d</p><h2>FAQ</h2><p>e</p>';
+  const AVEC_AJOUT = SOURCE.replace('<h2>FAQ</h2>', '<h2>Les recours en cas d\'annulation</h2><p>z</p><h2>FAQ</h2>');
+  const I_RETIRER = { type: 'retirer', cible: 'paragraphes', ou: 'tout l\'article', quoi: 'Retirer les mentions datées.', extrait: 'Enlèves les infos obsolètes', passages: ['implantée en France via Ticketnet en 1997'] };
+  const I_AJOUTER = { type: 'ajouter', cible: 'section', ou: 'avant la FAQ', quoi: 'Ajouter une section H2 sur les recours en cas d\'annulation.', extrait: 'ajoutes un nouveau H2', passages: [] };
+  const PLAN = [I_RETIRER, I_AJOUTER];
+  const AUDIT_MELANGE = { ...AUDIT, priority_actions: [{ priority: 'P1', title: 'Ajouter un TL;DR après l\'intro' }] };
+  const SELECTION = {
+    a_supprimer: false, sources_check: false, recent_context: true, priority_actions: ['P1'],
+    seo_geo_gaps: false, eeat_recommendations: false, strategic_recommendation: false, tldr: false,
+  };
+
+  const lancer = async (generations, extra = {}) => {
+    const file = [...generations];
+    callClaudeWithProgress.mockImplementation(async (...args) => {
+      if (/Mise en gras/i.test(String(args[4] || ''))) return reply({ passages: [] });
+      return reply(file.shift());
+    });
+    const steps = [];
+    const r = await runQatRewrite({
+      ...baseArgs(SOURCE), depth: 'ciblee', consigneFilConducteur: true, instruction: CONSIGNE,
+      planConsigne: PLAN, onStep: (m) => steps.push(m), ...extra,
+    });
+    return { ...r, steps };
+  };
+  const gen = (html) => ({ h1: 'T', article_html: html, mot_cle_retenu: 'x' });
+  const appel = (i = 0) => callClaudeWithProgress.mock.calls
+    .filter(([, , , , label]) => !/Mise en gras|Réécriture ciblée/i.test(String(label || '')))[i][1];
+  const message = (i = 0) => appel(i).messages[0].content;
+
+  describe('le message de la rédaction', () => {
+    test('les instructions sont écrites à la FIN, numérotées, SOUS le texte de la consigne', async () => {
+      await lancer([gen(AVEC_AJOUT)]);
+      const m = message();
+      const rappel = m.indexOf('CONSIGNE DE L\'ÉQUIPE — À EXÉCUTER DEMANDE PAR DEMANDE');
+      const fin = m.slice(rappel);
+      expect(fin.indexOf(CONSIGNE)).toBeLessThan(fin.indexOf('1. [RETIRER — paragraphes] Retirer les mentions datées.'));
+      expect(fin).toContain('2. [AJOUTER — section H2] Ajouter une section H2 sur les recours en cas d\'annulation. (Où : avant la FAQ)');
+      expect(fin).toContain('Passages visés dans l\'article : « implantée en France via Ticketnet en 1997 »');
+      expect(fin).toMatch(/la consigne l'emporte/);
+      expect(m.indexOf('Produis maintenant le JSON')).toBeGreaterThan(m.indexOf('2. [AJOUTER'));
+      expect(rappel).toBeGreaterThan(m.indexOf('CONCLUSIONS DE L\'AUDIT'));
+    });
+
+    test('l\'en-tête de l\'audit dit la proportion, le nombre d\'actions, et où sont les instructions', async () => {
+      await lancer([gen(AVEC_AJOUT)], { audit: AUDIT_MELANGE, auditSelection: SELECTION });
+      const m = message();
+      expect(m).toMatch(/COMPLÉMENTAIRES \(la consigne de l'équipe mène\)/);
+      expect(m).toMatch(/ses 2 instruction\(s\), à la fin de ce message, font l'essentiel de cette mise à jour \(environ 70 %\)/);
+      expect(m).toMatch(/L'audit la complète \(environ 30 %\) : applique AUSSI les 1 action\(s\) prioritaire\(s\)/);
+      expect(m).toMatch(/Seule une conclusion qui CONTREDIT la consigne ne s'applique pas/);
+      expect(m).toContain('Ajouter un TL;DR après l\'intro');
+      // Ni l'en-tête du minimum, ni celui d'une refonte : aucun ne décrit ce mélange.
+      expect(m).not.toMatch(/n'en retiens que le NÉCESSAIRE/i);
+      expect(m).not.toMatch(/pour cette refonte/);
+    });
+
+    test('plan sans action d\'audit transmise : l\'en-tête du minimum, comme avant', async () => {
+      await lancer([gen(AVEC_AJOUT)], { audit: AUDIT_MELANGE, auditSelection: { ...SELECTION, priority_actions: [] } });
+      expect(message()).toMatch(/n'en retiens que le NÉCESSAIRE/i);
+      expect(message()).not.toMatch(/environ 70 %/);
+    });
+
+    test('le prompt système ne change pas : la consigne y reste, les instructions n\'y entrent pas', async () => {
+      await lancer([gen(AVEC_AJOUT)]);
+      const systeme = appel().system.map((b) => b.text).join('\n');
+      expect(systeme).toMatch(/FIL CONDUCTEUR DE CETTE MAJ/);
+      expect(systeme).toContain(CONSIGNE);
+      expect(systeme).not.toContain('Retirer les mentions datées.');
+      expect(appel().system[0].text).not.toContain(CONSIGNE);      // socle mis en cache
+    });
+  });
+
+  describe('ce que le code mesure vient du PLAN, plus des mots-clés', () => {
+    test('« ajouter une section » dans le plan : la section est comptée, les titres ne sont pas à changer', async () => {
+      const { article } = await lancer([gen(AVEC_AJOUT)]);
+      expect(appelsGeneration()).toBe(1);
+      expect(article.constatConsigne.cibles).toEqual(['ajout']);
+      expect(article.constatConsigne.apres.mesures.ajout).toEqual({ avant: 4, apres: 5 });
+    });
+
+    test('section absente : relance qui demande l\'ajout — et porte toujours les instructions', async () => {
+      const { article } = await lancer([gen(SOURCE), gen(AVEC_AJOUT)]);
+      expect(appelsGeneration()).toBe(2);
+      expect(message(1)).toMatch(/LA SECTION DEMANDÉE PAR LA CONSIGNE N'A PAS ÉTÉ AJOUTÉE/);
+      expect(message(1)).toContain('2. [AJOUTER — section H2]');
+      expect(article.constatConsigne.apres.insuffisantes).toEqual([]);
+    });
+
+    test('le plan PRIME sur la lecture par mots-clés, dans les deux sens', async () => {
+      // Mots-clés : « dans les H2 » → cible « titres ». Plan : rien de mesurable.
+      const a = await lancer([gen(SOURCE)], {
+        instruction: 'Ajoute le mot-clé dans les H2',
+        planConsigne: [{ type: 'changer', cible: 'paragraphes', ou: '', quoi: 'Placer le mot-clé dans le texte.', extrait: 'Ajoute le mot-clé', passages: [] }],
+      });
+      expect(a.article.constatConsigne).toBeNull();
+      expect(appelsGeneration()).toBe(1);
+      callClaudeWithProgress.mockClear();
+      // Mots-clés : rien. Plan : changer l'introduction → mesurée, donc relancée si identique.
+      const b = await lancer([gen(SOURCE), gen(SOURCE), gen(SOURCE)], {
+        instruction: 'Revois le début du texte',
+        planConsigne: [{ type: 'changer', cible: 'introduction', ou: '', quoi: 'Réécrire l\'introduction.', extrait: 'Revois le début du texte', passages: [] }],
+      });
+      expect(b.article.constatConsigne.cibles).toEqual(['intro']);
+      expect(appelsGeneration()).toBe(3);
+    });
+
+    test('REFONTE : l\'ajout du plan n\'est pas compté non plus — une refonte refait son plan', async () => {
+      const { article } = await lancer([gen(SOURCE)], { depth: 'refonte' });
+      expect(article.constatConsigne.cibles).toEqual(['corps']);
+      expect(message()).toContain('2. [AJOUTER — section H2]');
+    });
+  });
+
+  describe('repli et périmètre', () => {
+    test('plan VIDE (lecture en échec) : tout se passe comme avant elle — mots-clés et bloc sans instructions', async () => {
+      const { article } = await lancer([gen(AVEC_AJOUT)], { planConsigne: [] });
+      expect(article.constatConsigne.cibles).toEqual(['ajout']);       // lu par `detecterCibles`
+      expect(message()).toMatch(/Découpe-la en demandes — une par verbe/);
+      expect(message()).not.toMatch(/instructions numérotées/);
+    });
+
+    test('plan absent ou malformé : aucun plantage', async () => {
+      for (const planConsigne of [undefined, null, 'texte', [null, {}, { quoi: '' }]]) {
+        callClaudeWithProgress.mockClear();
+        // eslint-disable-next-line no-await-in-loop
+        await lancer([gen(AVEC_AJOUT)], { planConsigne });
+        expect(message()).toMatch(/Découpe-la en demandes/);
+      }
+    });
+
+    test('écran interactif (pas de fil conducteur) : un plan est IGNORÉ, le message ne change pas', async () => {
+      const { article } = await lancer([gen(SOURCE)], { consigneFilConducteur: false });
+      expect(message()).not.toMatch(/À EXÉCUTER DEMANDE PAR DEMANDE/);
+      expect(message()).not.toContain('Retirer les mentions datées.');
+      expect(message()).toMatch(/CONCLUSIONS DE L'AUDIT \(elles pilotent la réécriture\)/);
+      expect(article.constatConsigne).toBeNull();
+    });
+
+    test('ligne de lot sans texte de consigne : un plan est ignoré', async () => {
+      await lancer([gen(SOURCE)], { instruction: '' });
+      expect(message()).not.toMatch(/À EXÉCUTER DEMANDE PAR DEMANDE/);
+    });
+  });
+});
+
 describe('runQatRewrite — une refonte qui recopie l\'article est mesurée, puis relancée', () => {
   const PHRASES = [
     'Le chevron en épicéa traité classe 2 reste la pièce de base des charpentes couvertes.',
