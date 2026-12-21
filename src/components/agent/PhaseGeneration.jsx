@@ -202,7 +202,10 @@ export default function PhaseGeneration({
       texte: `Refonte peu réécrite : ${corps.reprises} phrase(s) sur ${corps.phrases} (${Math.round(corps.part * 100)} %) `
         + `sont recopiées ou calquées sur l'article d'origine`
         + `${cc.relances ? ` malgré ${cc.relances} reprise(s) automatique(s)` : ''}`
-        + `${cc.reecriture ? ' et la passe de réécriture ciblée' : ''}. À réécrire en relecture.`,
+        // `tours` vaut 0 quand le plafond de coût a empêché la passe de partir :
+        // écrire « malgré la passe » serait faux. (Avant ce plafond, un rapport
+        // de passe avait toujours au moins un tour.)
+        + `${cc.reecriture && cc.reecriture.tours !== 0 ? ' et la passe de réécriture ciblée' : ''}. À réécrire en relecture.`,
     });
   }
   // PASSE DE RÉÉCRITURE CIBLÉE (15/12/2026). Quand les reprises laissent le texte
@@ -218,6 +221,38 @@ export default function PhaseGeneration({
       texte: `Réécriture ciblée : ${re.appliques} paragraphe(s) encore calqué(s) sur l'article d'origine ont été `
         + `réécrits par une passe dédiée — phrases calquées ${pct(re.avant)} % → ${pct(re.apres)} %. `
         + 'Liens, chiffres et noms propres vérifiés par le code ; le sens est à relire.',
+    });
+  }
+  // PLAFOND DE COÛT DE L'ARTICLE (21/12/2026, budgetArticle.js). Sur une ligne de
+  // lot MAJ ciblée ou Refonte avec consigne, une reprise complète ou un tour de
+  // réécriture ciblée ne part que si le budget de l'article le couvre. Quand le
+  // plafond a empêché quelque chose, le texte est MOINS réécrit qu'il ne l'aurait
+  // été : le rédacteur doit savoir que ce n'est ni un oubli ni une panne. Rien
+  // d'affiché quand le plafond n'a rien empêché.
+  const cb = qatArticle?.constatBudget;
+  const arrets = Array.isArray(cb?.arrets) ? cb.arrets : [];
+  if (arrets.length) {
+    const dollars = (n) => `${(Number(n) || 0).toFixed(2).replace('.', ',')} $`;
+    const faits = [];
+    if (arrets.some((a) => a.quoi === 'reprise' && a.motif === 'passe_dabord')) {
+      faits.push('pas de nouvelle rédaction complète (la réécriture ciblée, moins chère, est passée d\'abord)');
+    }
+    if (arrets.some((a) => a.quoi === 'reprise' && a.motif !== 'passe_dabord')) {
+      faits.push('la reprise de la consigne n\'a pas été lancée');
+    }
+    if (arrets.some((a) => a.quoi === 'reprise_exclusion')) {
+      faits.push('pas de nouvelle rédaction pour les passages sur d\'autres saisons');
+    }
+    const passe = arrets.find((a) => a.quoi === 'reecriture');
+    if (passe) {
+      faits.push(passe.arret
+        ? `un tour de réécriture ciblée n'est pas parti (${passe.nonSoumis} paragraphe(s) calqué(s) non soumis)`
+        : `la réécriture ciblée n'a pris que les paragraphes les plus calqués (${passe.nonSoumis} non soumis)`);
+    }
+    constats.push({
+      cle: 'budget', icone: '💰',
+      texte: `Plafond de coût (${dollars(cb.plafondUsd)} par article) : ${faits.join(' ; ')}. `
+        + 'Le texte est moins réécrit qu\'il ne l\'aurait été sans plafond — à reprendre en relecture si besoin.',
     });
   }
   // SIGNATURES D'AUTEUR INVENTÉES. Le modèle en écrivait pour répondre à l'action

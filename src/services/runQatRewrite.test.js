@@ -1319,6 +1319,137 @@ describe('runQatRewrite — refonte encore calquée après les reprises : passe 
   });
 });
 
+// ── PLAFOND DE COÛT DE L'ARTICLE (21/12/2026, budgetArticle.js) ──────────────
+// Décision d'Andrianina : le total d'un article de lot ne dépasse pas 0,60 $, pour
+// les lignes MAJ ciblée ou Refonte avec consigne. Le pipeline remet à la rédaction
+// un BUDGET ; une reprise complète ou un tour de réécriture ciblée ne part que
+// s'il le couvre. Sans budget (écran interactif, toute autre ligne), rien ne change.
+describe('runQatRewrite — plafond de coût de l\'article', () => {
+  // Tarifs enregistrés dans Tonton pour Sonnet 5 : 2 $ / 10 $ le million de tokens.
+  const PRIX = { 'claude-sonnet-5': { input: 2, output: 10 } };
+  const usage = (i, o) => ({ model: 'claude-sonnet-5', input_tokens: i, output_tokens: o });
+  const gen = (html) => ({ h1: 'T', article_html: html, mot_cle_retenu: 'x' });
+  const repond = (obj, u) => ({ text: JSON.stringify(obj), usage: u });
+  /** Une rédaction : 0,15 $. Une passe de réécriture : 0,014 $. Le gras : 0,007 $. */
+  const lancer = async (generations, extra = {}) => {
+    const file = [...generations];
+    callClaudeWithProgress.mockImplementation(async (...args) => {
+      const libelle = String(args[4] || '');
+      if (/Mise en gras/i.test(libelle)) return repond({ passages: [] }, usage(1000, 500));
+      if (/Réécriture ciblée/i.test(libelle)) return repond(refontePropositions(), usage(2000, 1000));
+      return repond(file.shift(), usage(20000, 11000));
+    });
+    const steps = [];
+    const r = await runQatRewrite({
+      ...baseArgs(REFONTE_ORIGINE), depth: 'refonte', modelPricing: PRIX, onStep: (m) => steps.push(m), ...extra,
+    });
+    return { ...r, steps: steps.join('\n') };
+  };
+  const TROIS_CALQUES = [gen(REFONTE_CALQUE), gen(REFONTE_CALQUE), gen(REFONTE_CALQUE)];
+  // 0,60 $ de plafond, 0,16 $ déjà dépensés par l'audit, 0,18 $ réservés aux passes
+  // qui suivent : 0,26 $ pour la rédaction, 0,11 $ une fois la première payée.
+  const BUDGET = { plafondUsd: 0.6, depenseUsd: 0.16, reserveUsd: 0.18 };
+
+  describe('refonte dont seul le CORPS est calqué', () => {
+    test('le budget ne couvre pas une reprise ET la passe : UNE rédaction, puis la passe — pas trois rédactions', async () => {
+      const { article, steps, tokenUsage } = await lancer(TROIS_CALQUES, { budget: BUDGET });
+      expect(appelsGeneration()).toBe(1);
+      expect(appelsReecriture()).toBe(1);
+      // La passe a fait le travail des deux reprises, pour dix fois moins.
+      expect(article.html).toContain('Pour une toiture couverte');
+      expect(article.constatConsigne).toMatchObject({
+        relances: 0,
+        apres: { insuffisantes: [] },
+        reecriture: { tours: 1, soumis: 5, appliques: 5 },
+      });
+      expect(tokenUsage.costUsd).toBeCloseTo(0.15 + 0.014 + 0.007, 6);
+      expect(article.constatBudget).toEqual({
+        plafondUsd: 0.6, depenseAvantUsd: 0.16, reserveUsd: 0.18,
+        depensePhaseUsd: 0.171,
+        arrets: [{
+          quoi: 'reprise', motif: 'passe_dabord', cibles: ['corps'],
+          resteUsd: 0.11, besoinUsd: expect.any(Number),
+        }],
+      });
+      // Une reprise (0,15 $ + 10 %) plus le premier tour de la passe.
+      expect(article.constatBudget.arrets[0].besoinUsd).toBeGreaterThan(0.165);
+      expect(article.constatBudget.arrets[0].besoinUsd).toBeLessThan(0.2);
+      expect(steps).toMatch(/💰 Plafond de coût \(0,60 \$\) : pas de nouvelle rédaction complète — la réécriture ciblée, moins chère, reprend les paragraphes calqués\./);
+      expect(steps).not.toMatch(/nouvelle rédaction \(1\/2\)/);
+    });
+
+    test('le budget couvre tout : les reprises partent comme avant, le plafond n\'a rien empêché', async () => {
+      const { article, steps } = await lancer(TROIS_CALQUES, { budget: { plafondUsd: 5, depenseUsd: 0, reserveUsd: 0 } });
+      expect(appelsGeneration()).toBe(3);
+      expect(appelsReecriture()).toBe(1);
+      expect(article.constatConsigne.relances).toBe(2);
+      expect(article.constatBudget).toMatchObject({ plafondUsd: 5, arrets: [] });
+      expect(steps).not.toMatch(/💰/);
+    });
+
+    test('budget déjà entamé par un audit cher : ni reprise ni passe — le gras, lui, tourne toujours', async () => {
+      const { article, steps } = await lancer(TROIS_CALQUES, { budget: { plafondUsd: 0.6, depenseUsd: 0.30, reserveUsd: 0.18 } });
+      expect(appelsGeneration()).toBe(1);
+      expect(appelsReecriture()).toBe(0);
+      expect(appelsGras()).toBe(1);
+      // Le texte reste calqué, et tout le dit : le constat, le rapport de la passe, le journal.
+      expect(article.html).toContain('reste la pièce de base des charpentes couvertes');
+      expect(article.constatConsigne.apres.insuffisantes).toEqual(['corps']);
+      expect(article.constatConsigne.reecriture).toMatchObject({ tours: 0, appliques: 0, budget: { arret: true, nonSoumis: 5 } });
+      expect(article.constatBudget.arrets).toEqual([
+        { quoi: 'reprise', motif: 'passe_dabord', cibles: ['corps'], resteUsd: 0, besoinUsd: expect.any(Number) },
+        { quoi: 'reecriture', motif: 'plafond', arret: true, nonSoumis: 5 },
+      ]);
+      expect(steps).toMatch(/💰 Réécriture ciblée \(1\/2\) non lancée : le plafond de coût de l'article est atteint/);
+    });
+
+    test('la PREMIÈRE rédaction n\'est jamais sous garde-fou : budget nul, l\'article sort quand même', async () => {
+      const { article } = await lancer([gen(REFONTE_REECRITE)], { budget: { plafondUsd: 0.6, depenseUsd: 0.6, reserveUsd: 0.18 } });
+      expect(appelsGeneration()).toBe(1);
+      expect(article.html).toContain('Pour une toiture couverte');
+      expect(article.constatBudget.arrets).toEqual([]);
+    });
+  });
+
+  describe('MAJ ciblée : la consigne demande une section, elle manque', () => {
+    const CONSIGNE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+    const SOURCE = '<p>Fondée en 1976 aux États-Unis, la plateforme distribue des millions de places chaque année.</p>'
+      + '<p>Acheter une place de concert en ligne semble simple, mais le parcours reste complexe pour beaucoup.</p>'
+      + '<h2>Ticketnet, entité française</h2><p>a</p><h2>Compte et inscription</h2><p>b</p>'
+      + '<h2>Transférer un billet</h2><p>c</p><h2>FAQ</h2><p>e</p>';
+    const AVEC_AJOUT = SOURCE.replace('<h2>FAQ</h2>', '<h2>Les recours en cas d\'annulation</h2><p>z</p><h2>FAQ</h2>');
+    const cible = (generations, budget) => lancer(generations, {
+      ...baseArgs(SOURCE), depth: 'ciblee', consigneFilConducteur: true, instruction: CONSIGNE, modelPricing: PRIX, budget,
+    });
+
+    test('le budget couvre une rédaction : la reprise part, la section est ajoutée', async () => {
+      const { article } = await cible([gen(SOURCE), gen(AVEC_AJOUT)], { plafondUsd: 0.6, depenseUsd: 0.05, reserveUsd: 0.18 });
+      expect(appelsGeneration()).toBe(2);
+      expect(article.html).toContain('Les recours en cas d\'annulation');
+      expect(article.constatConsigne.apres.insuffisantes).toEqual([]);
+      expect(article.constatBudget.arrets).toEqual([]);
+    });
+
+    test('le budget ne la couvre pas : pas de reprise, le manque est dit avec les montants', async () => {
+      const { article, steps } = await cible([gen(SOURCE), gen(AVEC_AJOUT)], BUDGET);
+      expect(appelsGeneration()).toBe(1);
+      expect(article.html).not.toContain('Les recours en cas d\'annulation');
+      expect(article.constatConsigne.apres.insuffisantes).toEqual(['ajout']);
+      expect(article.constatBudget.arrets).toEqual([
+        { quoi: 'reprise', motif: 'plafond', cibles: ['ajout'], resteUsd: 0.11, besoinUsd: 0.165 },
+      ]);
+      expect(steps).toMatch(/💰 Plafond de coût \(0,60 \$\) : la reprise de la consigne n'est pas lancée \(il reste 0,11 \$, une rédaction en coûte environ 0,1[67] \$\) — à reprendre en relecture\./);
+    });
+  });
+
+  test('SANS budget : aucun garde-fou, aucun constat de budget — les trois rédactions d\'avant', async () => {
+    const { article, steps } = await lancer(TROIS_CALQUES);
+    expect(appelsGeneration()).toBe(3);
+    expect(article.constatBudget).toBeNull();
+    expect(steps).not.toMatch(/💰|Plafond de coût/);
+  });
+});
+
 // ── RÈGLE 14 — AUCUNE PERSONNE INVENTÉE ─────────────────────────────────────
 // Relevé en production le 15/12/2026 : le modèle écrivait une signature d'auteur
 // expert (nom, titre, certification) pour répondre à l'action « Ajouter un auteur
@@ -1591,6 +1722,18 @@ describe('runQatRewrite — la consigne exclut les autres saisons : vérifiée, 
     const { article } = await lancer([gen(PROPRE)]);
     expect(appelsGeneration()).toBe(1);
     expect(article.constatExclusion.avant).toBe(0);
+  });
+
+  test('PLAFOND DE COÛT : le budget ne couvre pas une rédaction de plus — pas de relance, les passages sont signalés', async () => {
+    juges.push([P_VIEUX_1, P_VIEUX_2]);
+    const { article, steps } = await lancer([gen(SOURCE), gen(PROPRE)], { budget: { plafondUsd: 0.6, depenseUsd: 0.42, reserveUsd: 0.18 } });
+    expect(appelsGeneration()).toBe(1);
+    expect(article.constatExclusion).toMatchObject({ actif: true, relance: false, avant: 2 });
+    expect(article.constatBudget.arrets).toEqual([
+      { quoi: 'reprise_exclusion', motif: 'plafond', resteUsd: 0, besoinUsd: expect.any(Number) },
+    ]);
+    expect(steps.join('\n')).toMatch(/💰 Plafond de coût \(0,60 \$\) : pas de nouvelle rédaction pour les autres saisons/);
+    expect(steps.join('\n')).toMatch(/2 passage\(s\) parlant d'une autre saison restent — à retirer en relecture/);
   });
 
   test("JAMAIS plus d'une relance, même si les passages restent", async () => {

@@ -226,6 +226,64 @@ describe('ce qui ne doit PAS s\'afficher', () => {
   });
 });
 
+// ── PLAFOND DE COÛT DE L'ARTICLE (21/12/2026) ─────────────────────────────────
+// Sur une ligne de lot MAJ ciblée ou Refonte avec consigne, une reprise complète
+// ou un tour de réécriture ciblée ne part que si le budget de l'article le couvre.
+// Quand le plafond a empêché quelque chose, le texte est MOINS réécrit : le
+// rédacteur doit lire pourquoi, sinon il croira à un oubli ou à une panne.
+describe('le plafond de coût dit ce qu\'il a empêché', () => {
+  const budget = (arrets) => ({ plafondUsd: 0.6, depenseAvantUsd: 0.16, reserveUsd: 0.18, depensePhaseUsd: 0.2, arrets });
+
+  it('la passe d\'abord, pas de nouvelle rédaction complète', () => {
+    avec({ constatBudget: budget([{ quoi: 'reprise', motif: 'passe_dabord', cibles: ['corps'], resteUsd: 0.11, besoinUsd: 0.19 }]) });
+    expect(screen.getByText(/Plafond de coût \(0,60 \$ par article\) : pas de nouvelle rédaction complète \(la réécriture ciblée, moins chère, est passée d'abord\)\. Le texte est moins réécrit qu'il ne l'aurait été sans plafond/)).toBeInTheDocument();
+  });
+
+  it('reprise de la consigne non lancée, et un tour de réécriture qui n\'est pas parti : les deux sont dits', () => {
+    avec({ constatBudget: budget([
+      { quoi: 'reprise', motif: 'plafond', cibles: ['ajout'], resteUsd: 0.11, besoinUsd: 0.165 },
+      { quoi: 'reecriture', motif: 'plafond', arret: true, nonSoumis: 37 },
+    ]) });
+    expect(screen.getByText(/la reprise de la consigne n'a pas été lancée ; un tour de réécriture ciblée n'est pas parti \(37 paragraphe\(s\) calqué\(s\) non soumis\)/)).toBeInTheDocument();
+  });
+
+  it('lot de paragraphes réduit : dit avec le nombre resté hors de la passe', () => {
+    avec({ constatBudget: budget([{ quoi: 'reecriture', motif: 'plafond', arret: false, nonSoumis: 30 }]) });
+    expect(screen.getByText(/la réécriture ciblée n'a pris que les paragraphes les plus calqués \(30 non soumis\)/)).toBeInTheDocument();
+  });
+
+  it('autres saisons : pas de nouvelle rédaction, c\'est dit', () => {
+    avec({ constatBudget: budget([{ quoi: 'reprise_exclusion', motif: 'plafond', resteUsd: 0, besoinUsd: 0.17 }]) });
+    expect(screen.getByText(/pas de nouvelle rédaction pour les passages sur d'autres saisons/)).toBeInTheDocument();
+  });
+
+  it('le plafond n\'a rien empêché, ou l\'article n\'est pas sous plafond : aucune ligne', () => {
+    avec({ constatBudget: budget([]), phrasesLongues: [{ mots: 30 }] });
+    expect(screen.queryByText(/Plafond de coût/)).not.toBeInTheDocument();
+    avec({ constatBudget: null, phrasesLongues: [{ mots: 30 }] });
+    expect(screen.queryByText(/Plafond de coût/)).not.toBeInTheDocument();
+  });
+
+  // La passe n'est pas partie du tout (`tours: 0`) : « malgré … et la passe de
+  // réécriture ciblée » serait faux — elle n'a rien tenté.
+  it('passe empêchée par le plafond : « peu réécrite » ne lui prête pas un essai', () => {
+    avec({
+      constatConsigne: {
+        cibles: ['corps'], relances: 0,
+        apres: { insuffisantes: ['corps'], mesures: { corps: { phrases: 14, reprises: 14, part: 1 } } },
+        reecriture: { tours: 0, soumis: 0, appliques: 0, rejets: {}, budget: { arret: true, nonSoumis: 5 } },
+      },
+      constatBudget: budget([
+        { quoi: 'reprise', motif: 'passe_dabord', cibles: ['corps'], resteUsd: 0, besoinUsd: 0.17 },
+        { quoi: 'reecriture', motif: 'plafond', arret: true, nonSoumis: 5 },
+      ]),
+    });
+    const ligne = screen.getByText(/Refonte peu réécrite : 14 phrase\(s\) sur 14 \(100 %\)/);
+    expect(ligne.textContent).not.toMatch(/passe de réécriture ciblée/);
+    expect(screen.getByText(/un tour de réécriture ciblée n'est pas parti \(5 paragraphe\(s\) calqué\(s\) non soumis\)/)).toBeInTheDocument();
+  });
+});
+
 // ── CE QUE TONTON A COMPRIS DE LA CONSIGNE DE LA LIGNE (15/12/2026) ────────────
 // La consigne d'un lot est lue par l'IA et transformée en instructions avant
 // l'audit ; le code y ajoute la part de l'audit. Le rédacteur n'a pas saisi ces

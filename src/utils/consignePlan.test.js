@@ -6,7 +6,7 @@
 // et 30 % audit) avant la génération » — « 3 actions de l'audit pour 7 instructions ».
 import {
   articleEnTexte, promptLecture, lireInstructions, ciblesDuPlan, blocInstructions, ligneInstruction,
-  quotaAudit, melangerAudit, texteAction,
+  quotaAudit, melangerAudit, texteAction, horsPortee,
   MAX_INSTRUCTIONS, MAX_CARS_ARTICLE, SEUIL_EXTRAIT, TYPES, CIBLES_PLAN, MOTIFS_LECTURE,
 } from './consignePlan';
 import { CIBLE_AJOUT, rappelConsigne } from './consigneCibles';
@@ -358,5 +358,63 @@ describe('melangerAudit — le mélange, fait par le code', () => {
     expect(texteAction({ title: 'Ajouter un <b>TL;DR</b>', action: '' })).toBe('Ajouter un TL;DR');
     expect(texteAction({ title: '', action: 'Densifier' })).toBe('Densifier');
     expect(texteAction(null)).toBe('');
+  });
+});
+
+// ── LES DATES AFFICHÉES PAR LA PAGE NE PRENNENT PLUS UNE PLACE DU MÉLANGE ─────
+// Relevé au premier lot en production (17/12/2026, refonte avec consigne) : la
+// seule action d'audit retenue était « Afficher les dates de publication et de
+// mise à jour ». Ces dates sont posées par le thème du site, hors du contenu :
+// la rédaction ne peut rien y faire, et la part de l'audit valait donc zéro.
+describe('horsPortee — ce que la rédaction ne peut pas exécuter', () => {
+  const titre = (t) => horsPortee({ priority: 'P1', title: t });
+
+  test.each([
+    'Afficher les dates de publication et de mise à jour',
+    'Ajouter une date de mise à jour visible en haut de l’article',
+    'Indiquer la date de dernière mise à jour de l\'article',
+    'Date de publication et date de mise à jour non affichées : les rendre visibles',
+    'Mentionner la date de modification de la page',
+  ])('date de la page à afficher — « %s » : hors de portée', (t) => {
+    expect(titre(t)).toBe(true);
+  });
+
+  // Motif ÉTROIT : une date qui est un FAIT de l'article reste du contenu.
+  test.each([
+    'Mettre à jour les dates de sortie des jeux cités',
+    'Corriger la date de publication du décret de 2024',
+    'Ajouter la date de publication de l’étude ADEME citée',
+    'Indiquer la date de mise à jour du barème MaPrimeRénov',
+    'Actualiser les prix et les dates',
+    'Ajouter un tableau comparatif des modèles 2026',
+    'Étendre l\'article à 2500 mots avec 5-6 nouveaux H2',
+  ])('contenu de l\'article — « %s » : reste exécutable', (t) => {
+    expect(titre(t)).toBe(false);
+  });
+
+  test('lu dans le titre OU dans le texte de l\'action ; la règle 14 (auteur, signature) tient toujours', () => {
+    expect(horsPortee({ title: 'E-E-A-T', action: 'Afficher les dates de publication et de mise à jour.' })).toBe(true);
+    expect(titre('Ajouter un auteur expert identifiable')).toBe(true);
+    expect(horsPortee(null)).toBe(false);
+    expect(horsPortee({})).toBe(false);
+  });
+
+  test('melangerAudit : l\'action sur les dates est sautée, la suivante prend la place', () => {
+    const audit = {
+      priority_actions: [
+        { priority: 'P1', title: 'Afficher les dates de publication et de mise à jour' },
+        { priority: 'P1', title: 'Étendre l\'article à 2500 mots avec 5-6 nouveaux H2' },
+        { priority: 'P2', title: 'Ajouter un tableau comparatif' },
+      ],
+    };
+    // Trois instructions → une action d'audit : c'était celle des dates.
+    const m = melangerAudit([{ quoi: 'a' }, { quoi: 'b' }, { quoi: 'c' }], audit);
+    expect(m.quota).toBe(1);
+    expect(m.actions.map((a) => a.title)).toEqual(['Étendre l\'article à 2500 mots avec 5-6 nouveaux H2']);
+    expect(m.audit.priority_actions).toHaveLength(1);
+    // Le total reste celui de l'audit : il est affiché tel quel au rédacteur.
+    expect(m.total).toBe(3);
+    // L'audit d'origine n'est pas touché.
+    expect(audit.priority_actions).toHaveLength(3);
   });
 });

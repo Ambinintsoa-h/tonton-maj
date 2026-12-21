@@ -485,6 +485,103 @@ describe('runArticlePipeline — chemin complet', () => {
     });
   });
 
+  // ── PLAFOND DE COÛT DE L'ARTICLE (21/12/2026, budgetArticle.js) ─────────────
+  // Décision d'Andrianina : le total d'un article ne dépasse pas 0,60 $, « uniquement
+  // pour (MAJ ciblée, refonte) avec consigne ». Sur ces lignes : la rédaction reçoit
+  // un budget, l'obsolescence et le style tournent sans raisonnement. Toute autre
+  // ligne reçoit EXACTEMENT les mêmes appels qu'avant.
+  describe('plafond de coût : lignes MAJ ciblée / Refonte avec consigne', () => {
+    const CONSIGNE = 'Enlèves les infos obsolètes et ajoutes un nouveau H2';
+    const LONGUE = '<p>Cette phrase est volontairement bien plus longue que vingt mots afin de déclencher une détection réelle du motif de longueur excessive par le détecteur de style existant du projet.</p>';
+    const avecStyle = () => {
+      runQatRewrite.mockResolvedValue({ article: { html: LONGUE, titreSeo: 'T' }, tokenUsage: usage(2000, 1000, 'refonte') });
+      runStyleFixAgent.mockResolvedValue({ proposals: [], occurrences: [], tokenUsage: usage(50, 20, 'style') });
+    };
+    const cout = (usd, pass) => ({ input: 1, output: 1, costUsd: usd, calls: [{ model: 'claude-sonnet-5', pass, input: 1, output: 1 }] });
+
+    test.each(['ciblee', 'refonte'])('ligne « %s » avec consigne : la rédaction reçoit le budget — plafond, déjà dépensé, réserve', async (majType) => {
+      runQatAudit.mockResolvedValue({ audit: AUDIT_SIMPLE, tokenUsage: cout(0.1376, 'audit_qat') });
+      await runArticlePipeline({ ...baseInput(), majType, instruction: CONSIGNE });
+      expect(runQatRewrite.mock.calls[0][0].budget).toEqual({ plafondUsd: 0.6, depenseUsd: 0.1376, reserveUsd: 0.18 });
+    });
+
+    test('le coût de la lecture de la consigne compte dans le « déjà dépensé »', async () => {
+      runQatAudit.mockResolvedValue({ audit: AUDIT_SIMPLE, tokenUsage: cout(0.1376, 'audit_qat') });
+      runLectureConsigne.mockResolvedValue({
+        instructions: [{ type: 'ajouter', cible: 'section', quoi: 'Ajouter une section H2', extrait: 'ajoutes un nouveau H2' }],
+        usages: [{ model: 'claude-sonnet-5', input_tokens: 7000, output_tokens: 400 }],
+        rapport: { proposees: 1, retenues: 1, rejets: {} },
+      });
+      await runArticlePipeline({
+        ...baseInput(), majType: 'ciblee', instruction: CONSIGNE,
+        modelPricing: { 'claude-sonnet-5': { input: 2, output: 10 } },
+      });
+      // 0,1376 $ d'audit + 7 000 × 2 $ + 400 × 10 $ par million = 0,018 $ de lecture.
+      expect(runQatRewrite.mock.calls[0][0].budget.depenseUsd).toBeCloseTo(0.1556, 4);
+    });
+
+    test('…l\'obsolescence et le style tournent SANS raisonnement', async () => {
+      avecStyle();
+      await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE });
+      expect(runReviewAgent.mock.calls[0][0].sansRaisonnement).toBe(true);
+      expect(runStyleFixAgent).toHaveBeenCalledTimes(1);
+      expect(runStyleFixAgent.mock.calls[0][0].sansRaisonnement).toBe(true);
+    });
+
+    test('…et le plafond est annoncé dans le journal du lot, avec ce qui est déjà dépensé et réservé', async () => {
+      runQatAudit.mockResolvedValue({ audit: AUDIT_SIMPLE, tokenUsage: cout(0.1376, 'audit_qat') });
+      const onStep = jest.fn();
+      await runArticlePipeline({ ...baseInput(), majType: 'ciblee', instruction: CONSIGNE, onStep });
+      expect(onStep).toHaveBeenCalledWith('Plafond de coût : 0,60 $ pour l\'article — 0,14 $ déjà dépensés (audit), 0,18 $ réservés au gras, à l\'obsolescence et au style.');
+    });
+
+    // RÈGLE 7 : hors de ces lignes, rien ne bouge — pas même une clé de plus dans un appel.
+    test.each([
+      ['« Selon l\'audit » avec consigne', { majType: 'maj', instruction: 'Ajoute un H2' }],
+      ['« Refonte » SANS consigne', { majType: 'refonte' }],
+      ['« MAJ ciblée » SANS consigne', { majType: 'ciblee' }],
+      ['consigne faite d\'espaces', { majType: 'refonte', instruction: '   ' }],
+      ['ancien appelant, sans majType ni consigne', {}],
+    ])('ligne %s : aucun budget, aucune passe allégée, aucun message', async (_nom, ligne) => {
+      avecStyle();
+      const onStep = jest.fn();
+      const r = await runArticlePipeline({ ...baseInput(), ...ligne, onStep });
+      expect(runQatRewrite.mock.calls[0][0]).not.toHaveProperty('budget');
+      expect(runReviewAgent.mock.calls[0][0]).not.toHaveProperty('sansRaisonnement');
+      expect(runStyleFixAgent.mock.calls[0][0]).not.toHaveProperty('sansRaisonnement');
+      expect(r.budget).toBeNull();
+      expect(onStep).not.toHaveBeenCalledWith(expect.stringMatching(/Plafond de coût|Coût de l'article/));
+    });
+
+    describe('le compte final', () => {
+      test('sous le plafond : le coût est dit, et remonté au lot', async () => {
+        runQatAudit.mockResolvedValue({ audit: AUDIT_SIMPLE, tokenUsage: cout(0.14, 'audit_qat') });
+        runQatRewrite.mockResolvedValue({ article: { html: '<p>Article réécrit, correct et sobre.</p>', titreSeo: 'T' }, tokenUsage: cout(0.2, 'refonte') });
+        runReviewAgent.mockResolvedValue({ updates: [], tokenUsage: cout(0.07, 'obsolescence') });
+        const onStep = jest.fn();
+        const r = await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE, onStep });
+        expect(r.budget).toEqual({ plafondUsd: 0.6, coutUsd: 0.41, depasse: false });
+        expect(onStep).toHaveBeenCalledWith('Coût de l\'article : 0,41 $ (plafond 0,60 $).');
+        expect(onStep).not.toHaveBeenCalledWith(expect.stringMatching(/DÉPASSÉ/));
+      });
+
+      test('DÉPASSÉ (rédaction refaite, article très long) : jamais silencieux, et aucune étape sautée', async () => {
+        avecStyle();
+        runQatAudit.mockResolvedValue({ audit: AUDIT_SIMPLE, tokenUsage: cout(0.16, 'audit_qat') });
+        runQatRewrite.mockResolvedValue({ article: { html: LONGUE, titreSeo: 'T' }, tokenUsage: cout(0.38, 'refonte') });
+        runReviewAgent.mockResolvedValue({ updates: [], tokenUsage: cout(0.09, 'obsolescence') });
+        runStyleFixAgent.mockResolvedValue({ proposals: [], occurrences: [], tokenUsage: cout(0.02, 'style') });
+        const onStep = jest.fn();
+        const r = await runArticlePipeline({ ...baseInput(), majType: 'refonte', instruction: CONSIGNE, onStep });
+        expect(r.budget).toEqual({ plafondUsd: 0.6, coutUsd: 0.65, depasse: true });
+        expect(onStep).toHaveBeenCalledWith(expect.stringMatching(/^⚠️ Plafond de coût DÉPASSÉ : 0,65 \$ pour 0,60 \$\. Aucune étape n'a été sautée/));
+        // L'obsolescence et le style ont bien tourné : tenir le plafond ne saute rien.
+        expect(runReviewAgent).toHaveBeenCalledTimes(1);
+        expect(runStyleFixAgent).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
   // ── AMPLEUR : le choix « Refonte » de la ligne du lot ──────────────────────
   // La colonne `maj_type` était enregistrée mais jamais lue : l'ampleur venait de
   // l'audit seul. Seul « refonte » est honoré — « maj » est la valeur par défaut

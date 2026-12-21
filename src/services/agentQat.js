@@ -22,7 +22,8 @@ import { carryOverBold, constatGras, plafonnerGras, GRAS_MIN_PAR_H2, GRAS_MAX_MO
 import { runBoldPass } from './agentBold';
 import { detecterCibles, mesurerCibles, repriseConsigne, consigneRefonte, rappelConsigne, MAX_RELANCES_CONSIGNE, CIBLE_CORPS, CIBLE_AJOUT } from '../utils/consigneCibles';
 import { consignePersonnes, retirerSignaturesInventees } from '../utils/signatureAuteur';
-import { runReecritureCiblee } from './agentReecriture';
+import { runReecritureCiblee, estimerPremierTour } from './agentReecriture';
+import { resteUsd, tokensEstimes, enDollars, MARGE_ESTIMATION } from '../utils/budgetArticle';
 import { ciblesDuPlan, blocInstructions } from '../utils/consignePlan';
 import {
   detecterExclusionSaisons, verifierCitations, repriseExclusion, promptJugeExclusion, MAX_RELANCES_EXCLUSION,
@@ -1058,6 +1059,11 @@ export const runQatRewrite = async ({
   // de la ligne, lue à la lumière de l'article AVANT l'audit, puis vérifiée par le
   // code. Vide (lecture non faite, ou en échec) : tout se passe comme avant elle.
   planConsigne = [],
+  // PLAFOND DE COÛT DE L'ARTICLE (21/12/2026, `budgetArticle.js`) : ce que
+  // l'article a déjà coûté, son plafond, et la réserve des passes qui suivent.
+  // `null` (défaut) : aucun garde-fou — l'écran interactif et toute ligne de lot
+  // hors plafond se comportent exactement comme avant.
+  budget = null,
   modelPricing = null,
   modelSelections = null, // choix de modèle par passe (settings.json) — null = défaut du registre
   maxEssaisIA = MAX_ESSAIS_IA, // settings.json batchTuning.maxEssaisIA (lot) — sinon la constante par défaut
@@ -1071,6 +1077,30 @@ export const runQatRewrite = async ({
   if (!brainSkills.length) {
     throw new Error('Le mode « Audit QAT + Refonte » exige un skill cerveau (SKILL.md) actif dans le menu SKILLS IA.');
   }
+  // ── PLAFOND DE COÛT — ce que cette phase peut encore dépenser ────────────────
+  // Le même calcul que la facture affichée (`calcCost`), relu avant chaque dépense
+  // FACULTATIVE : reprise complète de la rédaction, tour de réécriture ciblée.
+  // La première rédaction valide et la mise en gras ne passent par aucun garde-fou
+  // (voir `budgetArticle.js`). Sans budget, `resteBudget()` vaut l'infini.
+  const coutPhase = () => calcCost(tokenAcc.calls, modelPricing);
+  const resteBudget = () => resteUsd(budget, coutPhase());
+  const coutEstime = ({ carsEntree = 0, carsSortie = 0, model }) => MARGE_ESTIMATION * calcCost(
+    [{ model, input: tokensEstimes(carsEntree), output: tokensEstimes(carsSortie) }], modelPricing,
+  );
+  // Ce qu'a coûté la DERNIÈRE rédaction complète : la meilleure estimation de la
+  // suivante — même article, même prompt à un bloc de reprise près.
+  let coutDerniereRedaction = 0;
+  // Ce que le plafond a empêché, pour le journal du lot ET pour le rédacteur : un
+  // texte moins réécrit doit pouvoir s'expliquer (les messages `onStep` meurent
+  // avec le lot — leçon du gras, règle 10).
+  const arretsBudget = [];
+  // Un seul arrêt par nature : une génération refaite pour une autre raison (autres
+  // saisons, lien externe perdu) repasse devant le même garde-fou — on garde le dernier.
+  const noterArret = (a) => {
+    const i = arretsBudget.findIndex((x) => x.quoi === a.quoi);
+    if (i >= 0) arretsBudget.splice(i, 1);
+    arretsBudget.push(a);
+  };
   const { fr } = getDateContext();
   // ── PLAFOND DE L'INSTRUCTION : COUPÉ PROPREMENT, ET ANNONCÉ ────────────────
   // C'était un `slice()` nu au milieu du template : coupe au caractère près et
@@ -1530,6 +1560,7 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
     const motif = motifRelance;
     motifRelance = null;
     try {
+      const coutAvantAppel = coutPhase();
       const { text } = await appelRedaction({
         // Voir le commentaire de l'audit : raisonnement désactivé pour la bascule,
         // sinon il mangerait le budget destiné à l'article.
@@ -1551,6 +1582,9 @@ Produis maintenant le JSON de l'article réécrit. Rien d'autre que le JSON.`;
         onStep, onReplace, onProgress, onDelta, trackCall,
         progressFrom: 55, progressTo: 88,
       });
+      // Zéro quand l'appel n'a rien compté (panne avant toute réponse) : on garde
+      // alors le coût de la rédaction précédente.
+      if (coutPhase() > coutAvantAppel) coutDerniereRedaction = coutPhase() - coutAvantAppel;
       raw = (text || '').trim();
       article = parseJsonLoose(raw);
       if (!article?.article_html && (meilleure || exclPrecedente)) {
@@ -1642,7 +1676,39 @@ N'ajoute aucun AUTRE lien externe.`;
           } else {
             onStep('ℹ️ La nouvelle rédaction ne se rapproche pas mieux de la consigne — meilleure génération précédente conservée.');
           }
-          if (mesure.insuffisantes.length && relances < MAX_RELANCES_CONSIGNE && attempt < essaisMax) {
+          // ── PLAFOND DE COÛT : la reprise complète ne part que si le budget la couvre ──
+          // Une reprise coûte une rédaction entière. Deux cas (voir `budgetArticle.js`) :
+          //   • seul le CORPS est encore calqué (refonte) : la réécriture ciblée, qui
+          //     suit, fait le même travail pour moins cher et mieux — mesuré le
+          //     15/12/2026 sur « fermette » : 86 % → 58 % après deux reprises, puis
+          //     21 % après la passe. La reprise ne part donc que si le budget couvre
+          //     la reprise ET la passe ; sinon la passe est servie d'abord ;
+          //   • un passage NOMMÉ par la consigne manque (titres, chapô, introduction,
+          //     section à ajouter) : seule une reprise peut le corriger. Elle part
+          //     dès que le budget la couvre.
+          // Sans budget, `arretReprise` vaut null : rien ne change.
+          const veutReprendre = mesure.insuffisantes.length && relances < MAX_RELANCES_CONSIGNE && attempt < essaisMax;
+          let arretReprise = null;
+          if (veutReprendre && budget) {
+            const seulCorps = refonte && mesure.insuffisantes.every((c) => c === CIBLE_CORPS);
+            const tour = seulCorps ? estimerPremierTour({ sourceHtml, html: check.html, targetKeyword }) : null;
+            const coutPasse = tour ? coutEstime({ ...tour, model: selectModel('refonte', modelSelections) }) : 0;
+            const besoin = coutDerniereRedaction * MARGE_ESTIMATION + coutPasse;
+            const reste = resteBudget();
+            if (reste < besoin) {
+              arretReprise = {
+                quoi: 'reprise', motif: seulCorps ? 'passe_dabord' : 'plafond',
+                cibles: [...mesure.insuffisantes], resteUsd: Math.max(0, reste), besoinUsd: besoin,
+              };
+            }
+          }
+          if (arretReprise) {
+            noterArret(arretReprise);
+            onStep(arretReprise.motif === 'passe_dabord'
+              ? `💰 Plafond de coût (${enDollars(budget.plafondUsd)}) : pas de nouvelle rédaction complète — la réécriture ciblée, moins chère, reprend les paragraphes calqués.`
+              : `💰 Plafond de coût (${enDollars(budget.plafondUsd)}) : la reprise de la consigne n'est pas lancée (il reste ${enDollars(arretReprise.resteUsd)}, une rédaction en coûte environ ${enDollars(arretReprise.besoinUsd)}) — à reprendre en relecture.`);
+          }
+          if (veutReprendre && !arretReprise) {
             const noms = mesure.insuffisantes.filter((c) => c !== CIBLE_CORPS && c !== CIBLE_AJOUT)
               .map((c) => ({ chapo: 'chapô', intro: 'introduction', titres: 'titres H2' }[c])).join(', ');
             relances += 1;
@@ -1694,7 +1760,16 @@ N'ajoute aucun AUTRE lien externe.`;
         const passages = await jugerPassagesExclus({ consigne: instr.texte, html: check.html, trackCall, modelSelections });
         if (exclRelances === 0) constatExclusion.avant = passages.length; else constatExclusion.apres = passages.length;
         constatExclusion.passages = passages;
-        if (passages.length && exclRelances < MAX_RELANCES_EXCLUSION && attempt < essaisMax) {
+        // Même garde-fou que la reprise de la consigne : une rédaction entière.
+        const veutReprendreExcl = passages.length && exclRelances < MAX_RELANCES_EXCLUSION && attempt < essaisMax;
+        const arretExcl = (veutReprendreExcl && budget && resteBudget() < coutDerniereRedaction * MARGE_ESTIMATION)
+          ? { quoi: 'reprise_exclusion', motif: 'plafond', resteUsd: Math.max(0, resteBudget()), besoinUsd: coutDerniereRedaction * MARGE_ESTIMATION }
+          : null;
+        if (arretExcl) {
+          noterArret(arretExcl);
+          onStep(`💰 Plafond de coût (${enDollars(budget.plafondUsd)}) : pas de nouvelle rédaction pour les autres saisons (il reste ${enDollars(arretExcl.resteUsd)}).`);
+        }
+        if (veutReprendreExcl && !arretExcl) {
           exclRelances += 1;
           // `mesure` : la mesure des cibles de CETTE génération, pour que le constat
           // persisté décrive bien l'article retenu si l'on y revient plus bas.
@@ -1773,8 +1848,22 @@ N'ajoute aucun AUTRE lien externe.`;
       if (refonte) {
         const passe = await runReecritureCiblee({
           sourceHtml, html: signatures.html, targetKeyword, modelSelections, onStep, onReplace,
+          // PLAFOND DE COÛT : chaque tour ne part que si le budget le couvre. Les
+          // appels de la passe ne sont comptés dans `tokenAcc` qu'à son retour :
+          // ceux qu'elle a déjà faits sont donc chiffrés ici, à la main.
+          ...(budget ? {
+            peutLancer: ({ carsEntree, carsSortie, usages = [] }) => {
+              const dejaPasse = calcCost(usages.map((u) => ({
+                model: u.model, input: u.input_tokens || 0, output: u.output_tokens || 0,
+              })), modelPricing);
+              return resteBudget() - dejaPasse >= coutEstime({ carsEntree, carsSortie, model: selectModel('refonte', modelSelections) });
+            },
+          } : {}),
         });
         passe.usages.forEach((u) => trackCall(u, 'refonte'));
+        if (passe.rapport && passe.rapport.budget) {
+          noterArret({ quoi: 'reecriture', motif: 'plafond', arret: !!passe.rapport.budget.arret, nonSoumis: passe.rapport.budget.nonSoumis });
+        }
         if (passe.rapport) {
           constatConsigne.reecriture = passe.rapport;
           if (passe.rapport.appliques > 0) {
@@ -2112,6 +2201,22 @@ N'ajoute aucun AUTRE lien externe.`;
             signalees: signatures.signalees.map((x) => ({ nom: x.nom || null, phrase: String(x.phrase).slice(0, 240) })),
           }
           : null,
+        // PLAFOND DE COÛT : ce que l'article avait coûté en entrant, ce que cette
+        // phase a dépensé (gras compris, il vient de tourner), et ce que le plafond
+        // a empêché. null sans plafond : jamais `undefined`.
+        constatBudget: budget
+          ? {
+            plafondUsd: budget.plafondUsd,
+            depenseAvantUsd: budget.depenseUsd,
+            reserveUsd: budget.reserveUsd,
+            depensePhaseUsd: Number(coutPhase().toFixed(4)),
+            arrets: arretsBudget.map((a) => ({
+              ...a,
+              ...(a.resteUsd != null ? { resteUsd: Number(a.resteUsd.toFixed(4)) } : {}),
+              ...(a.besoinUsd != null ? { besoinUsd: Number(a.besoinUsd.toFixed(4)) } : {}),
+            })),
+          }
+          : null,
         // RAPPORT DE LA PASSE DE GRAS, PERSISTÉ. Les messages `onStep` disparaissent
         // dès que la génération se termine — les étapes se replient et rien n'est
         // conservé. Impossible alors de savoir ce que la passe a proposé ni ce
@@ -2219,6 +2324,8 @@ N'ajoute aucun AUTRE lien externe.`;
       constatExclusion: sanitized.constatExclusion || null,
       // Signatures d'auteur inventées, retirées ou signalées (voir signatureAuteur.js).
       constatSignature: sanitized.constatSignature || null,
+      // Plafond de coût de l'article : ce qu'il a empêché (voir budgetArticle.js).
+      constatBudget:  sanitized.constatBudget || null,
       grasPasse:      sanitized.boldPass || null,
       ancresDeclareesIa: Array.isArray(article.ancres_placees) ? article.ancres_placees : [],
       notesRedaction:  String(article.notes_redaction || '').trim(),

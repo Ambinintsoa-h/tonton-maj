@@ -35,6 +35,12 @@ export const runStyleFixAgent = async ({
   language = 'fr', // langue de l'article : pilote la consigne et les listes
   modelSelections = null, // choix de modèle par passe (settings.json) — null = défaut du registre
   modelPricing = null, // tarifs depuis settings.json — null = fallback hardcodé
+  // PASSE ALLÉGÉE (21/12/2026) : `true` désactive le raisonnement, actif par défaut
+  // sur Sonnet 5 et payé au prix de la sortie (4 500 tokens de sortie en médiane,
+  // 0,05 $ par article, pour quelques phrases réécrites). `false` par défaut :
+  // l'écran interactif et les lignes de lot hors plafond ne changent pas. Voir
+  // `budgetArticle.js`.
+  sansRaisonnement = false,
   onStep = () => {},
   onReplace = () => {},
 } = {}) => {
@@ -52,6 +58,7 @@ export const runStyleFixAgent = async ({
       messages: [{ role: 'user', content: buildStyleFixPrompt(occurrences, language) }],
       max_tokens: 8000,
       model: selectModel('style', modelSelections),
+      ...(sansRaisonnement ? { thinking: { type: 'disabled' } } : {}),
     },
     onStep,
     onReplace,
