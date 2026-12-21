@@ -2100,6 +2100,14 @@ export const runReviewAgent = async ({
   depth         = DEFAULT_DEPTH, // profondeur de MAJ (héritée de la passe 1)
   instruction   = '',   // consigne libre de l'équipe — injectée en priorité haute
   articleUrl    = '',   // URL de l'article : liens externes des propositions en nofollow (21/10/2026)
+  // PASSE ALLÉGÉE (21/12/2026) : `true` désactive le raisonnement de l'appel final.
+  // Sur Sonnet 5, ne rien passer l'ACTIVE (règle 11), et il se paie au prix de la
+  // sortie : 11 300 tokens de sortie en médiane sur 43 passes (3/11 → 17/12/2026),
+  // 0,15 $ par article — et, sur les trois articles où la réponse a pu être
+  // rapprochée du compte, 4 300 à 11 300 tokens pour ZÉRO ou UNE proposition.
+  // `false` par défaut : l'écran interactif et les lignes de lot hors plafond
+  // envoient exactement les mêmes paramètres qu'avant. Voir `budgetArticle.js`.
+  sansRaisonnement = false,
   onStep = () => {},
   onProgress = () => {},
 }) => {
@@ -2246,6 +2254,7 @@ ${content}
     system: buildReviewSystemPrompt(skills, knowledge, depth, instruction),
     max_tokens: 24000,
     model: model3,
+    ...(sansRaisonnement ? { thinking: { type: 'disabled' } } : {}),
     messages: [{ role: 'user', content: userMsg }],
   });
   trackCall(u3, 'obsolescence');

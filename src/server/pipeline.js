@@ -36,6 +36,7 @@ const { LANGUE_DEFAUT } = require('../utils/langues');
 const { runReviewAgent, calcCost, aggregateCallsByPass, makeTokenTracker } = require('../services/agent');
 const { runLectureConsigne, PASSE_LECTURE } = require('../services/agentConsigne');
 const { melangerAudit, texteAction } = require('../utils/consignePlan');
+const { lignePlafonnee, creerBudget, enDollars } = require('../utils/budgetArticle');
 const { runStyleFixAgent } = require('../services/agentStyle');
 const { detectStylePatterns } = require('../utils/stylePatterns');
 const { defaultAuditSelection } = require('../utils/auditSelection');
@@ -450,6 +451,26 @@ const runArticlePipeline = async (input) => {
     audit: auditJson, scope, targetKeyword, selection: auditSelection,
   });
 
+  // ── PLAFOND DE COÛT DE L'ARTICLE (21/12/2026, `budgetArticle.js`) ───────────
+  // Décision d'Andrianina : le total d'un article ne dépasse pas 0,60 $, « uniquement
+  // pour (MAJ ciblée, refonte) avec consigne » — les lignes où la lecture de la
+  // consigne, les reprises et la réécriture ciblée s'ajoutent à la rédaction
+  // (1,03 $ mesuré le 17/12/2026 sur une refonte avec consigne).
+  // Deux effets, sur ces lignes seulement :
+  //   1. la rédaction reçoit un BUDGET — ce que l'article a déjà coûté (audit,
+  //      lecture de la consigne), le plafond, la réserve des passes qui suivent —
+  //      et ne lance une reprise complète ou un tour de réécriture ciblée que s'il
+  //      le couvre ;
+  //   2. l'obsolescence et le style tournent SANS raisonnement (le gras aussi,
+  //      mais pour tous les articles : voir agentBold.js).
+  // Toute autre ligne : `budget` est null, rien ne change.
+  const plafonne = lignePlafonnee({ consigne, majType });
+  const budget = plafonne ? creerBudget({ depenseUsd: tokenUsage.costUsd }) : null;
+  if (budget) {
+    onStep(`Plafond de coût : ${enDollars(budget.plafondUsd)} pour l'article — ${enDollars(budget.depenseUsd)} déjà dépensés (audit), `
+      + `${enDollars(budget.reserveUsd)} réservés au gras, à l'obsolescence et au style.`);
+  }
+
   // ── Étape 2 — Génération (inclut la passe de gras, voir agentQat.js) ─────
   onStep('Génération de l\'article...');
   const genRes = await runQatRewrite({
@@ -462,6 +483,7 @@ const runArticlePipeline = async (input) => {
     instruction: finalInstruction,
     consigneFilConducteur: !!consigne,
     planConsigne,
+    ...(budget ? { budget } : {}),
     modelPricing, modelSelections, maxEssaisIA,
     onStep, onReplace: onStep,
   });
@@ -545,6 +567,8 @@ const runArticlePipeline = async (input) => {
     depth,
     instruction: DEFAULT_VERIFICATION_TEMPLATE,
     articleUrl,
+    // Ligne sous plafond de coût : passe sans raisonnement (voir plus haut).
+    ...(plafonne ? { sansRaisonnement: true } : {}),
     onStep,
   });
   tokenUsage = mergeTokenUsage(tokenUsage, obsoRes.tokenUsage);
@@ -575,6 +599,7 @@ const runArticlePipeline = async (input) => {
   if (findings.length) {
     styleRes = await runStyleFixAgent({
       findings, modelSelections, modelPricing, onStep,
+      ...(plafonne ? { sansRaisonnement: true } : {}),
     });
     if (styleRes.tokenUsage) tokenUsage = mergeTokenUsage(tokenUsage, styleRes.tokenUsage);
   }
@@ -595,12 +620,31 @@ const runArticlePipeline = async (input) => {
   // échec Haloscan ne doit jamais remettre en cause un article enregistré.
   const seo = await captureSeoBaseline(http, { articleId, articleUrl, targetKeyword, onStep });
 
+  // ── PLAFOND DE COÛT : LE COMPTE FINAL, DIT ──────────────────────────────────
+  // Le plafond se tient à l'avance, par une réserve et des estimations : seul ce
+  // total dit s'il a tenu. Un dépassement n'est jamais silencieux — c'est lui qui
+  // dira s'il faut resserrer les réserves (`RESERVES_USD`) ou si une rédaction a
+  // dû être refaite (réponse illisible, lien externe perdu : jamais sous garde-fou).
+  const coutTotal = Number((tokenUsage.costUsd || 0).toFixed(4));
+  const bilanBudget = budget
+    ? { plafondUsd: budget.plafondUsd, coutUsd: coutTotal, depasse: coutTotal > budget.plafondUsd }
+    : null;
+  if (bilanBudget) {
+    onStep(bilanBudget.depasse
+      ? `⚠️ Plafond de coût DÉPASSÉ : ${enDollars(coutTotal)} pour ${enDollars(budget.plafondUsd)}. Aucune étape n'a été sautée — `
+        + 'les étapes obligatoires (audit, rédaction, gras, obsolescence, style) ont coûté plus que prévu.'
+      : `Coût de l'article : ${enDollars(coutTotal)} (plafond ${enDollars(budget.plafondUsd)}).`);
+  }
+
   onStep('Terminé — en attente de relecture humaine.');
   return {
     articleId,
     articleUrl,
     scope, depth,
     tokenUsage,
+    // null hors plafond. Remonté au lot pour que le dépassement se lise dans le
+    // journal sans refaire l'addition.
+    budget: bilanBudget,
     // Remontés au lot pour que « aucun suivi créé » soit visible dans le
     // journal plutôt que déductible : c'est l'absence de signal qui a laissé
     // la panne durer six semaines.

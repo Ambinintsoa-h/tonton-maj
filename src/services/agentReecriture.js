@@ -17,7 +17,7 @@ import { callClaudeWithProgress, selectModel } from './agent';
 import { parseJsonLoose } from './agentQat';
 import {
   preparerReecriture, promptReecriture, lirePropositions, appliquerReecriture,
-  invariantsTenus, sousLeSeuil, MOTIFS, MAX_TOURS_REECRITURE, MAX_PARAGRAPHES_PAR_APPEL,
+  invariantsTenus, sousLeSeuil, tailleDuTour, MOTIFS, MAX_TOURS_REECRITURE, MAX_PARAGRAPHES_PAR_APPEL,
 } from '../utils/reecritureCiblee';
 
 /** Même marge que la passe de gras : un JSON tronqué est un appel payé pour rien (règle 11). */
@@ -32,15 +32,60 @@ const SYSTEME = 'Tu es rédactrice web. Tu réécris des paragraphes sans rien c
 const pourcent = (m) => Math.round((m ? m.part : 0) * 100);
 const mesureNue = (m) => (m ? { phrases: m.phrases, reprises: m.reprises, part: Number(m.part.toFixed(2)) } : null);
 
+/** Les paragraphes d'un appel : les plus calqués d'abord quand il y en a trop, rendus dans l'ordre du document. */
+const choisirLot = (prep) => (prep.items.length > MAX_PARAGRAPHES_PAR_APPEL
+  ? [...prep.items].sort((a, b) => b.calquees - a.calquees).slice(0, MAX_PARAGRAPHES_PAR_APPEL).sort((a, b) => a.id - b.id)
+  : prep.items);
+
+/**
+ * Quand le budget ne couvre pas tout un appel : la moitié la plus calquée, et ainsi
+ * de suite. Mieux vaut réécrire trente paragraphes que n'en réécrire aucun. Un lot
+ * de ce nombre ou moins n'est plus divisé : en deçà, l'appel ne vaut plus son coût
+ * fixe (règles et consigne système).
+ */
+const LOT_MINIMAL = 5;
+const moitie = (lot) => [...lot].sort((a, b) => b.calquees - a.calquees || a.id - b.id)
+  .slice(0, Math.ceil(lot.length / 2)).sort((a, b) => a.id - b.id);
+
+/** Ce que pèse un appel de la passe : son message, plus la consigne système. */
+const taille = (lot, opts) => {
+  const t = tailleDuTour(promptReecriture(lot, opts), lot);
+  return { ...t, carsEntree: t.carsEntree + SYSTEME.length };
+};
+
+/**
+ * CE QUE COÛTERAIT LE PREMIER TOUR, SANS LE LANCER (21/12/2026). Sert au plafond de
+ * coût d'un article : avant de payer une nouvelle rédaction complète, la génération
+ * regarde si la passe — moins chère, et plus efficace sur un texte calqué — tient
+ * encore dans le budget (voir `budgetArticle.js`).
+ * @returns {null|{carsEntree:number, carsSortie:number, paragraphes:number}} null :
+ *   la passe n'aurait rien à faire (texte trop court, ou déjà sous le seuil).
+ */
+export const estimerPremierTour = ({ sourceHtml = '', html = '', targetKeyword = '' } = {}) => {
+  const prep = preparerReecriture(sourceHtml, html, { motCle: targetKeyword });
+  if (!prep || sousLeSeuil(prep.mesure) || !prep.items.length) return null;
+  const lot = choisirLot(prep);
+  return { ...taille(lot, { motCle: targetKeyword }), paragraphes: lot.length };
+};
+
 /**
  * @param {{sourceHtml:string, html:string, targetKeyword?:string,
- *          modelSelections?:object|null, onStep?:function, onReplace?:function}} args
+ *          modelSelections?:object|null, onStep?:function, onReplace?:function,
+ *          peutLancer?:function}} args
+ *   `peutLancer({tour, carsEntree, carsSortie, paragraphes, usages})` : appelé AVANT
+ *   chaque tour, avec ce qu'il pèserait et les appels déjà faits par la passe. Rend
+ *   `false` pour l'empêcher de partir (plafond de coût de l'article). Par défaut
+ *   tout part, comme avant.
  * @returns {Promise<{html:string, usages:object[], rapport:null|{
  *   tours:number, soumis:number, appliques:number, ecartes:number,
- *   rejets:Object<string,number>, avant:object, apres:object, echec?:string }}>}
+ *   rejets:Object<string,number>, avant:object, apres:object, echec?:string,
+ *   budget?:{arret:boolean, nonSoumis:number} }}>}
  *   `rapport` null : la passe n'avait rien à faire (texte trop court, ou déjà
- *   sous le seuil). `usages` : un objet `usage` BRUT de l'API par appel — jamais
- *   pré-agrégé, `makeTokenTracker().track()` attend cette forme (voir agentBold).
+ *   sous le seuil). `budget` : ce que le plafond de coût a empêché — `arret` quand
+ *   un tour n'est pas parti du tout (`tours` vaut alors 0 si c'était le premier),
+ *   `nonSoumis` paragraphes calqués restés hors de la passe. `usages` : un objet `usage` BRUT de
+ *   l'API par appel — jamais pré-agrégé, `makeTokenTracker().track()` attend cette
+ *   forme (voir agentBold).
  */
 export const runReecritureCiblee = async ({
   sourceHtml = '',
@@ -49,6 +94,7 @@ export const runReecritureCiblee = async ({
   modelSelections = null,
   onStep = () => {},
   onReplace = () => {},
+  peutLancer = () => true,
 } = {}) => {
   const usages = [];
   const rejets = {};
@@ -61,6 +107,9 @@ export const runReecritureCiblee = async ({
   let appliques = 0;
   let ecartes = 0;
   let echec = '';
+  // Ce que le plafond de coût a empêché : `arret` (un tour n'est pas parti du
+  // tout) et `nonSoumis` (paragraphes calqués restés hors de la passe). null : rien.
+  let budget = null;
 
   for (let tour = 1; tour <= MAX_TOURS_REECRITURE; tour++) {
     const prep = preparerReecriture(sourceHtml, courant, { motCle: targetKeyword });
@@ -71,9 +120,30 @@ export const runReecritureCiblee = async ({
     if (sousLeSeuil(prep.mesure) || !prep.items.length) break;
 
     // Les plus calqués d'abord quand il y en a trop pour un appel.
-    const lot = prep.items.length > MAX_PARAGRAPHES_PAR_APPEL
-      ? [...prep.items].sort((a, b) => b.calquees - a.calquees).slice(0, MAX_PARAGRAPHES_PAR_APPEL).sort((a, b) => a.id - b.id)
-      : prep.items;
+    const complet = choisirLot(prep);
+    // PLAFOND DE COÛT : le tour ne part que si l'appelant le couvre — en entier,
+    // sinon réduit aux paragraphes les plus calqués. AVANT de compter le tour :
+    // un tour qui n'est pas parti n'a rien soumis.
+    const couvert = (l) => peutLancer({ tour, ...taille(l, { motCle: targetKeyword, motifs }), paragraphes: l.length, usages: [...usages] });
+    let lot = complet;
+    let ok = couvert(lot);
+    while (!ok && lot.length > LOT_MINIMAL) {
+      lot = moitie(lot);
+      ok = couvert(lot);
+    }
+    // L'état du DERNIER tour, pas un cumul : un paragraphe écarté au premier tour
+    // et soumis au second n'est pas resté hors de la passe.
+    budget = null;
+    if (!ok) {
+      budget = { arret: true, nonSoumis: complet.length };
+      onStep(`💰 Réécriture ciblée (${tour}/${MAX_TOURS_REECRITURE}) non lancée : le plafond de coût de l'article est atteint — `
+        + `${prep.mesure.reprises} phrase(s) sur ${prep.mesure.phrases} restent calquées sur l'original (${pourcent(prep.mesure)} %), à retravailler en relecture.`);
+      break;
+    }
+    if (lot.length < complet.length) {
+      budget = { arret: false, nonSoumis: complet.length - lot.length };
+      onStep(`💰 Réécriture ciblée : le plafond de coût de l'article ne couvre que ${lot.length} paragraphe(s) sur ${complet.length} — les plus calqués d'abord.`);
+    }
     tours = tour;
     soumis += lot.length;
     onStep(`🔁 Réécriture ciblée (${tour}/${MAX_TOURS_REECRITURE}) — ${prep.mesure.reprises} phrase(s) sur ${prep.mesure.phrases} `
@@ -125,6 +195,18 @@ export const runReecritureCiblee = async ({
     if (sousLeSeuil(apres)) break;
   }
 
+  // Le texte a fini SOUS le seuil : ce que le budget a laissé de côté n'a rien
+  // coûté au résultat. Le signaler ferait écrire « moins réécrit » à tort.
+  if (tours && sousLeSeuil(apres)) budget = null;
+  // Arrêtée par le budget avant son premier tour : rien n'a été fait, mais on le
+  // DIT — sinon « pas de passe » se lirait « rien à réécrire ».
+  if (!tours && budget) {
+    return {
+      html,
+      usages,
+      rapport: { tours: 0, soumis: 0, appliques: 0, ecartes, rejets, avant: mesureNue(avant), apres: mesureNue(apres), budget },
+    };
+  }
   if (!tours) return { html, usages, rapport: null };
 
   const refuses = Object.entries(rejets).map(([m, n]) => `${MOTIFS[m] || m} ×${n}`).join(', ');
@@ -140,6 +222,7 @@ export const runReecritureCiblee = async ({
       tours, soumis, appliques, ecartes, rejets,
       avant: mesureNue(avant), apres: mesureNue(apres),
       ...(echec ? { echec } : {}),
+      ...(budget ? { budget } : {}),
     },
   };
 };

@@ -52,6 +52,26 @@ import { splitSectionsForBold, applyBoldPassages } from '../utils/boldApply';
  */
 const MAX_TOKENS_GRAS = 16000;
 
+/**
+ * RAISONNEMENT DÉSACTIVÉ (décision d'Andrianina, 21/12/2026).
+ *
+ * Sur Sonnet 5, ne rien passer ACTIVE le raisonnement (règle 11 du projet), et il
+ * se paie au prix de la sortie. Mesuré sur les 42 passes de gras de l'historique
+ * (3/11 → 17/12/2026) : 9 400 tokens de sortie en médiane, 14 000 au 9ᵉ décile,
+ * pour une réponse qui tient en une liste de passages — soit 0,10 $ par article en
+ * médiane et 0,15 $ au 9ᵉ décile : autant que la rédaction elle-même (0,10 $ en
+ * médiane). Le 15/12/2026 une passe a atteint le plafond de 16 000 tokens.
+ * L'audit, la rédaction, la lecture de la consigne et la réécriture ciblée
+ * tournent déjà sans raisonnement.
+ *
+ * Ce qui ne change pas : le prompt, le plafond de sortie, et tout ce que le CODE
+ * vérifie (passage présent mot pour mot dans sa section, doublons, emplacements).
+ * Le rapport de la passe est persisté (`boldPass`) et la répartition mesurée
+ * (`constatGras`) : si la qualité baisse, c'est là que ça se lira.
+ * PAS ENCORE MESURÉ EN PRODUCTION à l'écriture de ce commentaire.
+ */
+const RAISONNEMENT_GRAS = { type: 'disabled' };
+
 const SYSTEME = 'Tu es experte SEO éditoriale. Tu désignes des passages à mettre en '
   + 'valeur dans un texte existant, sans jamais le réécrire. Tu réponds UNIQUEMENT '
   + 'par du JSON valide, sans aucun texte autour.';
@@ -97,7 +117,13 @@ export const runBoldPass = async ({
   try {
     const res = await callClaudeWithProgress(
       null,
-      { system: SYSTEME, messages: [{ role: 'user', content: prompt }], max_tokens: MAX_TOKENS_GRAS, model: selectModel('gras', modelSelections) },
+      {
+        system: SYSTEME,
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: MAX_TOKENS_GRAS,
+        model: selectModel('gras', modelSelections),
+        thinking: RAISONNEMENT_GRAS,
+      },
       onStep, onReplace, 'Mise en gras',
     );
     usage = (res && res.usage) || null;

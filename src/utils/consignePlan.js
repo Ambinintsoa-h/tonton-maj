@@ -317,8 +317,35 @@ const RANG_PRIORITE = { P1: 0, P2: 1, P3: 2 };
  * Actions que la rédaction ne peut PAS exécuter : la règle 14 interdit d'inventer
  * un auteur, et Tonton n'a aucune donnée d'auteur. Les retenir gaspillerait une
  * place du mélange (c'était 1 action P1 sur 3 sur l'article mesuré).
+ * Voir aussi `DATES_AFFICHEES`, juste en dessous.
  */
 const HORS_PORTEE = /\b(?:auteur|auteure|autrice|signature)s?\b/i;
+/**
+ * AFFICHER LES DATES DE PUBLICATION ET DE MISE À JOUR : hors de portée aussi
+ * (décision d'Andrianina, 21/12/2026). Ces dates sont posées par le thème du site,
+ * hors du contenu de l'article : la rédaction ne peut rien y faire. Relevé au
+ * premier lot en production (17/12/2026, refonte avec consigne) : c'était LA seule
+ * action d'audit retenue par le mélange — la part de l'audit valait donc zéro.
+ *
+ * Motif étroit, exprès : il faut les DEUX, un verbe d'affichage et « date de
+ * publication / de mise à jour / de modification ». « Mettre à jour les dates de
+ * sortie » ou « corriger la date du décret » sont du contenu : elles restent.
+ */
+// La date DE LA PAGE, pas celle d'autre chose : « la date de publication du décret »
+// est un fait de l'article. Suivie d'un complément, elle n'est retenue que si ce
+// complément est l'article lui-même (« de l'article », « de la page »…).
+const AUTRE_QUE_LA_PAGE = '(?!\\s+(?:du|des|de\\s+la|de\\s+l[’\']|d[’\']une?)\\s*(?!(?:article|page|contenu|billet|post|texte)s?\\b)[\\wÀ-ÿ])';
+const DATE_DE_PAGE = `dates?\\s+(?:de\\s+|d[’'])(?:la\\s+)?(?:derni[eè]re\\s+)?(?:publication|parution|mise\\s+[àa]\\s+jour|maj|modification|r[ée]vision)\\b${AUTRE_QUE_LA_PAGE}`;
+const VERBE_AFFICHAGE = '(?:affich\\w*|ajout\\w*|indiqu\\w*|mentionn\\w*|montr\\w*|faire\\s+appara[iî]tre|rendre\\s+visibles?|visibles?|apparentes?)';
+const DATES_AFFICHEES = new RegExp(
+  `\\b${VERBE_AFFICHAGE}\\b[^.;]{0,80}\\b${DATE_DE_PAGE}|\\b${DATE_DE_PAGE}[^.;]{0,60}\\b${VERBE_AFFICHAGE}\\b`,
+  'i',
+);
+/** L'action est-elle de celles que la rédaction ne peut pas exécuter ? */
+export const horsPortee = (a) => {
+  const texte = `${(a && a.title) || ''} ${(a && a.action) || ''}`;
+  return HORS_PORTEE.test(texte) || DATES_AFFICHEES.test(texte);
+};
 
 /**
  * LE MÉLANGE, FAIT PAR LE CODE. Toutes les instructions partent ; l'audit
@@ -346,7 +373,7 @@ export const melangerAudit = (instructions = [], audit = null) => {
     .map((a, i) => ({ a, i }))
     .filter(({ a }) => a && typeof a === 'object'
       && Object.prototype.hasOwnProperty.call(RANG_PRIORITE, a.priority)
-      && !HORS_PORTEE.test(`${a.title || ''} ${a.action || ''}`))
+      && !horsPortee(a))
     .sort((x, y) => RANG_PRIORITE[x.a.priority] - RANG_PRIORITE[y.a.priority] || x.i - y.i)
     .slice(0, quota)
     .sort((x, y) => x.i - y.i)

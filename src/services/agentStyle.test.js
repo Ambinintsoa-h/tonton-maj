@@ -53,3 +53,30 @@ describe('runStyleFixAgent — costUsd', () => {
     expect(callClaudeWithProgress).not.toHaveBeenCalled();
   });
 });
+
+// ── PASSE ALLÉGÉE (21/12/2026) ────────────────────────────────────────────────
+// Sur une ligne de lot sous plafond de coût, la passe tourne sans raisonnement.
+// Par défaut — écran interactif, toute autre ligne — l'appel est celui d'avant.
+describe('runStyleFixAgent — raisonnement désactivable', () => {
+  beforeEach(() => { callClaudeWithProgress.mockReset(); });
+  const reponse = { text: '{"propositions":[]}', usage: { model: 'claude-sonnet-5', input_tokens: 2000, output_tokens: 600 } };
+
+  test('`sansRaisonnement` : l\'appel part avec `thinking: disabled`', async () => {
+    callClaudeWithProgress.mockResolvedValue(reponse);
+    await runStyleFixAgent({ findings: [FINDING], sansRaisonnement: true });
+    const [, params] = callClaudeWithProgress.mock.calls[0];
+    expect(params.thinking).toEqual({ type: 'disabled' });
+    expect(params.max_tokens).toBe(8000);
+  });
+
+  test('par défaut : aucun `thinking` — les paramètres d\'avant, à la clé près', async () => {
+    callClaudeWithProgress.mockResolvedValue(reponse);
+    await runStyleFixAgent({ findings: [FINDING] });
+    const [, sans] = callClaudeWithProgress.mock.calls[0];
+    expect(sans).not.toHaveProperty('thinking');
+    await runStyleFixAgent({ findings: [FINDING], sansRaisonnement: true });
+    const [, avec] = callClaudeWithProgress.mock.calls[1];
+    const { thinking, ...reste } = avec;
+    expect(reste).toEqual(sans);
+  });
+});

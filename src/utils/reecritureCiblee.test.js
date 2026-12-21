@@ -1,6 +1,6 @@
 import {
   preparerReecriture, promptReecriture, lirePropositions, appliquerReecriture,
-  invariantsTenus, sousLeSeuil, MOTIFS,
+  invariantsTenus, sousLeSeuil, MOTIFS, placesImposees, tailleDuTour, PLACE_TETE, PLACE_INTERIEUR,
 } from './reecritureCiblee';
 import { mesurerCibles, CIBLE_CORPS, SEUIL_PHRASE_REPRISE } from './consigneCibles';
 import { MOTS_MAX_PHRASE } from './stylePatterns';
@@ -221,9 +221,84 @@ describe('la casse d\'une ancre fixe sa place dans la phrase', () => {
     expect(MOTIFS.ancre).toEqual(expect.any(String));
   });
 
-  test('le prompt le dit', () => {
-    expect(promptReecriture(preparerReecriture(ORIGINE, CALQUE).items))
-      .toMatch(/un jeton dont l'ancre commence par une majuscule reste en tête de phrase, un jeton à minuscule n'ouvre jamais une phrase/);
+  // ── LA PLACE EST DITE AU MODÈLE, LIEN PAR LIEN (21/12/2026) ────────────────
+  // La règle générale figurait dans le prompt, et le motif « ancre » faisait
+  // pourtant refuser 16 puis 18 paragraphes sur 60 en production. Ce qu'on dit au
+  // modèle doit être EXACTEMENT ce que le code vérifie : une seule liste pour les deux.
+  describe('la place de chaque lien est écrite sous son paragraphe', () => {
+    const dernier = (o, h) => { const prep = preparerReecriture(o, h); return prep.items[prep.items.length - 1]; };
+
+    test('placesImposees : ancre à majuscule qui ouvre une phrase → premier mot ; ancre à minuscule au milieu → à l\'intérieur', () => {
+      expect(placesImposees(dernier(origine, html))).toEqual([{ n: 1, ancre: 'La fermette industrielle', place: PLACE_TETE }]);
+      expect(placesImposees(preparerReecriture(ORIGINE, CALQUE).items[3]))
+        .toEqual([{ n: 1, ancre: 'sabots métalliques', place: PLACE_INTERIEUR }]);
+    });
+
+    test('le prompt écrit la ligne sous le paragraphe concerné — et sous lui seulement', () => {
+      const p = promptReecriture(preparerReecriture(origine, html).items);
+      expect(p).toContain('Place des liens :\n- [[1|La fermette industrielle]] : PREMIER MOT d\'une phrase.');
+      expect(p).toContain('Place des liens :\n- [[1|sabots métalliques]] : À L\'INTÉRIEUR d\'une phrase, jamais en premier mot.');
+      expect(p.match(/Place des liens :/g)).toHaveLength(2);
+      // La ligne suit le texte du paragraphe, avant les phrases d'origine.
+      expect(p).toMatch(/\[\[1\|La fermette industrielle\]\] réduit[^\n]*\nPlace des liens :\n- [^\n]*\nPhrases de l'article d'origine/);
+      // La règle 3 renvoie à cette ligne, et ne généralise plus à toute majuscule.
+      expect(p).toMatch(/Quand un paragraphe porte une ligne « Place des liens »/);
+      expect(p).toMatch(/Un jeton absent de cette ligne se place librement/);
+      expect(p).not.toMatch(/un jeton dont l'ancre commence par une majuscule reste en tête de phrase/);
+    });
+
+    test('un paragraphe sans lien tenu à une place ne porte pas la ligne', () => {
+      const sansLien = promptReecriture(preparerReecriture(ORIGINE, ORIGINE).items);
+      expect(sansLien).not.toMatch(/Place des liens :/);
+    });
+
+    // Un NOM PROPRE au milieu d'une phrase : sa majuscule ne dit rien de sa place.
+    // L'ancienne phrase du prompt l'envoyait en tête de phrase pour rien.
+    describe('ancre à majuscule au MILIEU d\'une phrase (nom propre) : libre', () => {
+      const ENSEIGNE = '<a href="/enseigne/">Brico Dépôt</a>';
+      const htmlNom = CALQUE.replace(`<p>${PHRASES.slice(12).join(' ')}</p>`,
+        `<p>${PHRASES[12]} L’enseigne ${ENSEIGNE} affiche ce prix au mètre linéaire selon l’essence, la section et le traitement.</p>`);
+      const origineNom = ORIGINE.replace(`<p>${PHRASES.slice(12).join(' ')}</p>`,
+        `<p>${PHRASES[12]} L’enseigne Brico Dépôt affiche ce prix au mètre linéaire selon l’essence, la section et le traitement.</p>`);
+      const poserNom = (texte) => {
+        const prep = preparerReecriture(origineNom, htmlNom);
+        const it = prep.items[prep.items.length - 1];
+        return { it, ...appliquerReecriture(prep, [{ id: it.id, texte }]), out: prep.root.innerHTML };
+      };
+
+      test('aucune place imposée, aucune ligne dans le prompt pour ce lien', () => {
+        const prep = preparerReecriture(origineNom, htmlNom);
+        expect(placesImposees(prep.items[prep.items.length - 1])).toEqual([]);
+        expect(promptReecriture(prep.items)).not.toMatch(/\[\[1\|Brico Dépôt\]\] :/);
+      });
+
+      test('passé en tête de phrase : posé', () => {
+        const r = poserNom('Essence, section, traitement : trois critères font bouger le tarif. [[1|Brico Dépôt]] publie ses tarifs rayon par rayon, sans frais cachés pour le client.');
+        expect(r.rejetes).toEqual([]);
+        expect(r.out).toContain(`${ENSEIGNE} publie ses tarifs`);
+      });
+
+      test('gardé au milieu : posé aussi', () => {
+        const r = poserNom('Essence, section, traitement : trois critères font bouger le tarif. Le client trouve chez [[1|Brico Dépôt]] des tarifs affichés rayon par rayon, sans frais cachés.');
+        expect(r.rejetes).toEqual([]);
+        expect(r.out).toContain(`chez ${ENSEIGNE} des tarifs`);
+      });
+    });
+  });
+});
+
+describe('tailleDuTour — ce que pèse un appel, avant de le payer', () => {
+  test('caractères envoyés = le prompt ; caractères attendus = les paragraphes, un peu plus', () => {
+    const prep = preparerReecriture(ORIGINE, CALQUE);
+    const prompt = promptReecriture(prep.items);
+    const t = tailleDuTour(prompt, prep.items);
+    const textes = prep.items.reduce((n, it) => n + it.texte.length, 0);
+    expect(t.carsEntree).toBe(prompt.length);
+    expect(t.carsSortie).toBeGreaterThan(textes);
+    expect(t.carsSortie).toBeLessThan(textes * 1.5);
+    // Moitié moins de paragraphes : sortie attendue nettement plus courte.
+    expect(tailleDuTour(prompt, prep.items.slice(0, 2)).carsSortie).toBeLessThan(t.carsSortie / 2);
+    expect(tailleDuTour('', [])).toEqual({ carsEntree: 0, carsSortie: 0 });
   });
 });
 

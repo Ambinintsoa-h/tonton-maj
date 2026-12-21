@@ -96,6 +96,36 @@ const ouvreUnePhrase = (texte, n) => {
 const MAJUSCULE_DE_PHRASE = /^[A-ZÀ-ÖØ-Ý][a-zà-öø-ÿ]/;
 const MINUSCULE = /^[a-zà-öø-ÿ]/;
 
+export const PLACE_TETE = 'tete';
+export const PLACE_INTERIEUR = 'interieur';
+
+/**
+ * LA PLACE QUE CHAQUE LIEN D'UN PARAGRAPHE DOIT GARDER — la règle de `casseRompue`,
+ * lue À L'AVANCE pour être DITE au modèle, lien par lien (21/12/2026).
+ *
+ * Mesuré en production : la règle générale figurait déjà dans le prompt (« un jeton
+ * dont l'ancre commence par une majuscule reste en tête de phrase… »), et le motif
+ * « ancre » a pourtant fait refuser 16 paragraphes sur 60 le 15/12, puis 18 sur 60
+ * le 17/12, sur le même article — presque autant que « encore trop proche ». Une
+ * règle générale, que le modèle doit appliquer lui-même à chaque jeton, face à la
+ * règle 1 qui lui demande de changer le sujet et l'ordre des idées : c'est la
+ * règle 1 qui gagne. Et la phrase était inexacte — une ancre à majuscule placée au
+ * MILIEU d'une phrase (un nom propre) n'est tenue à rien.
+ *
+ * Même leçon que la règle 13 du projet : ce qu'on dit au modèle doit être EXACTEMENT
+ * ce que le code vérifie. Une seule source pour les deux : `casseRompue` lit cette
+ * liste, `promptReecriture` l'écrit sous chaque paragraphe.
+ *
+ * @returns {Array<{n:number, ancre:string, place:'tete'|'interieur'}>} les seuls
+ *   liens tenus à une place ; un lien absent de la liste se place librement.
+ */
+export const placesImposees = (it) => it.liens.map((l, i) => {
+  const ouvre = ouvreUnePhrase(it.texte, i + 1);
+  if (MAJUSCULE_DE_PHRASE.test(l.ancre) && ouvre) return { n: i + 1, ancre: l.ancre, place: PLACE_TETE };
+  if (MINUSCULE.test(l.ancre) && !ouvre) return { n: i + 1, ancre: l.ancre, place: PLACE_INTERIEUR };
+  return null;
+}).filter(Boolean);
+
 /**
  * UNE ANCRE GARDE SA CASSE, DONC SA PLACE DANS LA PHRASE. Relevé au premier lot
  * en production (15/12/2026, article « fermette ») : trois liens dont l'ancre
@@ -105,10 +135,9 @@ const MINUSCULE = /^[a-zà-öø-ÿ]/;
  * refuse donc le paragraphe. Même chose dans l'autre sens : une ancre à minuscule
  * placée en tête ferait commencer la phrase par une minuscule.
  */
-const casseRompue = (it, texte) => it.liens.some((l, i) => {
-  const avant = ouvreUnePhrase(it.texte, i + 1);
-  const apres = ouvreUnePhrase(texte, i + 1);
-  return (MAJUSCULE_DE_PHRASE.test(l.ancre) && avant && !apres) || (MINUSCULE.test(l.ancre) && !avant && apres);
+const casseRompue = (it, texte) => placesImposees(it).some(({ n, place }) => {
+  const ouvre = ouvreUnePhrase(texte, n);
+  return place === PLACE_TETE ? !ouvre : ouvre;
 });
 
 const NOMBRE = /\d+(?:[.,]\d+)*/g;
@@ -198,9 +227,15 @@ export const promptReecriture = (items, { motCle = '', motifs = {} } = {}) => {
   const blocs = items.map((it) => {
     const modeles = [...new Set(it.paires.map((p) => p.avant))];
     const refus = motifs[it.texte] ? `\nRefusé au tour précédent : ${motifs[it.texte]}.` : '';
+    // La place de chaque lien tenu à une place, DITE sous le paragraphe : c'est la
+    // liste même que `casseRompue` vérifie (voir `placesImposees`).
+    const places = placesImposees(it);
+    const lignePlaces = places.length ? `\nPlace des liens :\n${places.map((pl) => (pl.place === PLACE_TETE
+      ? `- [[${pl.n}|${pl.ancre}]] : PREMIER MOT d'une phrase.`
+      : `- [[${pl.n}|${pl.ancre}]] : À L'INTÉRIEUR d'une phrase, jamais en premier mot.`)).join('\n')}` : '';
     return `### PARAGRAPHE ${it.id}${refus}
 Texte actuel :
-${it.texte}
+${it.texte}${lignePlaces}
 Phrases de l'article d'origine dont il reste trop proche :
 ${modeles.map((m) => `- ${m}`).join('\n')}`;
   }).join('\n\n');
@@ -210,7 +245,7 @@ ${modeles.map((m) => `- ${m}`).join('\n')}`;
 ## CE QUE LE CODE VÉRIFIE — un paragraphe qui manque une règle est refusé, l'ancien reste
 1. CONSTRUCTION NEUVE. Une phrase qui partage ${moitie} % de ses mots avec l'une des phrases d'origine citées sous le paragraphe est refusée. Remplacer quelques mots ne suffit pas : change le sujet, l'ordre des idées, le verbe ; coupe une phrase en deux, ou fonds-en deux en une.
 2. MÊMES FAITS, RIEN DE PLUS. Tous les chiffres du paragraphe, écrits en chiffres, à l'identique. Tous les noms propres et les sigles. Aucun fait, aucun chiffre, aucun nom, aucune personne nouvelle.
-3. LIENS. Un jeton [[n|ancre]] est un lien : recopie-le tel quel, une seule fois, là où il se lit naturellement, et garde les jetons d'un paragraphe dans leur ordre. L'ancre ne change pas, pas même sa première lettre : un jeton dont l'ancre commence par une majuscule reste en tête de phrase, un jeton à minuscule n'ouvre jamais une phrase. N'en ajoute aucun, n'écris aucune adresse web.${motCle ? `
+3. LIENS. Un jeton [[n|ancre]] est un lien : recopie-le tel quel, une seule fois, et garde les jetons d'un paragraphe dans leur ordre. L'ancre ne change pas, pas même sa première lettre : c'est elle qui fixe la place du jeton. Quand un paragraphe porte une ligne « Place des liens », elle dit pour chaque jeton concerné s'il doit être le PREMIER MOT d'une phrase (début du paragraphe, ou juste après un point) ou rester À L'INTÉRIEUR d'une phrase. Respecte-la à la lettre : un jeton « premier mot » peut ouvrir une autre phrase que celle d'origine, jamais se retrouver derrière un autre mot. Réécris alors la suite de sa phrase, pas son début. Un jeton absent de cette ligne se place librement. N'en ajoute aucun, n'écris aucune adresse web.${motCle ? `
 4. MOT-CLÉ. Quand le paragraphe contient « ${norm(motCle)} », garde l'expression telle quelle.` : ''}
 5. LONGUEUR comparable à celle du texte actuel. Aucune phrase de plus de ${MOTS_MAX_PHRASE} mots.
 6. TEXTE NU : ni HTML, ni Markdown. Même langue que le paragraphe.
@@ -221,6 +256,18 @@ Uniquement ce JSON, un objet par paragraphe, avec son numéro :
 
 ${blocs}`;
 };
+
+/**
+ * LA TAILLE D'UN TOUR, AVANT DE LE PAYER (21/12/2026) : caractères envoyés, et
+ * caractères attendus en retour (chaque paragraphe revient à une longueur
+ * comparable, dans un objet JSON). Sert au plafond de coût d'un article
+ * (`budgetArticle.js`) : un tour ne part que si le budget le couvre.
+ */
+const SURCOUT_JSON_PAR_PARAGRAPHE = 30;
+export const tailleDuTour = (prompt, items) => ({
+  carsEntree: String(prompt || '').length,
+  carsSortie: (items || []).reduce((n, it) => n + Math.ceil(it.texte.length * 1.1) + SURCOUT_JSON_PAR_PARAGRAPHE, 0),
+});
 
 /** La réponse du modèle, ramenée à une liste `{id, texte}` — ou `[]` si elle n'en porte pas. */
 export const lirePropositions = (brut) => {
@@ -234,7 +281,7 @@ export const lirePropositions = (brut) => {
 export const MOTIFS = {
   html: 'balise HTML ou Markdown dans le texte',
   liens: 'un lien manque, est en double, a été ajouté ou déplacé avant un autre',
-  ancre: 'un lien a changé de place dans sa phrase : son ancre garde sa majuscule ou sa minuscule',
+  ancre: 'un lien n\'est plus à sa place dans la phrase (premier mot, ou à l\'intérieur) : son ancre garde sa majuscule ou sa minuscule',
   url: 'adresse web écrite dans le texte',
   chiffres: 'chiffres modifiés, ajoutés ou retirés',
   noms: 'nom propre ou sigle retiré',
