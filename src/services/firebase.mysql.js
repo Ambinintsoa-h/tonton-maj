@@ -153,6 +153,9 @@ export const getWordPressSites = () => api('GET', '/wordpress-sites');
 export const saveWordPressSite = (site) => api('POST', '/wordpress-sites', site).then((r) => r.id);
 export const deleteWordPressSite = (id) => api('DELETE', '/wordpress-sites/' + enc(id));
 export const saveSiteFonts = (siteId, fonts) => api('PUT', '/wordpress-sites/' + enc(siteId) + '/fonts', { fonts });
+// Journal des ajouts / suppressions de sites (23/12/2026) : écrit par le SERVEUR à
+// chaque ajout et à chaque suppression, rattrapé à chaque lecture. Lecture seule ici.
+export const getWordPressSitesJournal = () => api('GET', '/wordpress-sites-journal');
 
 // comment_ai / comment_settings
 export const getCommentAi = (siteId) => api('GET', '/comment-ai?siteId=' + enc(siteId));
