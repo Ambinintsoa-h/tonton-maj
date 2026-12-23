@@ -395,6 +395,23 @@ export const deleteWordPressSite = async (id) => {
   await deleteDoc(doc(db, 'wordpress_sites', id));
 };
 
+// JOURNAL DES SITES (23/12/2026). Le vrai journal — ajouts ET suppressions, avec
+// la personne — est tenu par le serveur, en mode MySQL (src/server/sitesJournal.js).
+// En mode Firestore il n'existe pas : on rend ce que les fiches disent encore,
+// c'est-à-dire l'ajout de chaque site PRÉSENT, daté de sa fiche. Une suppression
+// n'y laisse aucune trace — c'est précisément le défaut que le journal corrige.
+export const getWordPressSitesJournal = async () => {
+  const sites = await getWordPressSites();
+  return sites
+    .map((s) => ({
+      id: `ajout-${s.id}`, siteId: s.id, action: 'ajout',
+      siteName: s.name || '', siteUrl: s.url || '',
+      userId: null, userName: null, userRole: null,
+      at: Number(s.createdAt) || 0, source: 'reprise',
+    }))
+    .sort((a, b) => b.at - a.at);
+};
+
 // ── Brouillon d'autosave de MAJ (1 doc par utilisateur) ─────────────────────
 // Sauvegarde en ligne du travail en cours pour reprise apres rechargement /
 // navigation / changement d'appareil. Echec silencieux (localStorage = filet).

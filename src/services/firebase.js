@@ -44,6 +44,7 @@ export const getWordPressSites = (...a) => impl().getWordPressSites(...a);
 export const saveWordPressSite = (...a) => impl().saveWordPressSite(...a);
 export const deleteWordPressSite = (...a) => impl().deleteWordPressSite(...a);
 export const saveSiteFonts = (...a) => impl().saveSiteFonts(...a);
+export const getWordPressSitesJournal = (...a) => impl().getWordPressSitesJournal(...a);
 export const saveArticleDraftRemote = (...a) => impl().saveArticleDraftRemote(...a);
 export const getArticleDraftRemote = (...a) => impl().getArticleDraftRemote(...a);
 export const deleteArticleDraftRemote = (...a) => impl().deleteArticleDraftRemote(...a);

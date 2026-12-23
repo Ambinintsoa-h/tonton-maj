@@ -24,6 +24,7 @@ const crypto = require('crypto');
 const { getPool } = require('./db');
 const { encrypt, decrypt } = require('./crypto-util'); // jetons WP (chiffrés au repos)
 const { updateBatchItem, requeueBatchItem } = require('./src/server/batchItemStore');
+const sitesJournal = require('./src/server/sitesJournal'); // journal des ajouts / suppressions de sites
 
 const genId = () => crypto.randomUUID();
 
@@ -309,14 +310,32 @@ module.exports = ({ requireAuth, requireRole }) => {
           [name, url, username, fonts, data, id]);
       }
     } else {
+      const creeLe = Date.now();
       await q('INSERT INTO wordpress_sites (id, name, url, username, app_password, fonts, created_at, data) VALUES (?,?,?,?,?,?,?,?)',
-        [id, name, url, username, appPwd, fonts, Date.now(), data]);
+        [id, name, url, username, appPwd, fonts, creeLe, data]);
+      // JOURNAL DES SITES (23/12/2026) : chaque ajout est noté, avec la date de la
+      // fiche et la personne connectée. Jamais bloquant — `noterAjout` ne lève pas :
+      // un journal en panne n'empêche pas d'ajouter un site. Ni l'identifiant ni le
+      // mot de passe n'y entrent (voir src/server/sitesJournal.js).
+      await sitesJournal.noterAjout(q, { site: { id, name, url }, user: req.user, at: creeLe });
     }
     res.json({ id });
   }));
   router.delete('/wordpress-sites/:id', requireAuth, wpWrite, wrap(async (req, res) => {
+    // La fiche est lue AVANT d'être supprimée : c'est elle que le journal garde
+    // (nom, adresse, date d'ajout). Après le DELETE il n'en resterait rien.
+    const [avant] = await q('SELECT id, name, url, created_at FROM wordpress_sites WHERE id=?', [req.params.id]);
     await q('DELETE FROM wordpress_sites WHERE id=?', [req.params.id]);
+    if (avant && avant.length) await sitesJournal.noterSuppression(q, { site: avant[0], user: req.user, at: Date.now() });
     res.json({ ok: true });
+  }));
+  // JOURNAL DES SITES — lecture. Mêmes rôles que l'écriture des sites : ce sont
+  // ceux qui voient la page WordPress. `rattraper` d'abord : tout site présent en
+  // base et absent du journal y entre avant d'être lu — c'est ce qui garantit
+  // qu'aucun ajout ne manque, même noté nulle part au moment où il a été fait.
+  router.get('/wordpress-sites-journal', requireAuth, wpWrite, wrap(async (_req, res) => {
+    await sitesJournal.rattraper(q);
+    res.json(await sitesJournal.lire(q));
   }));
   router.put('/wordpress-sites/:id/fonts', requireAuth, wpWrite, wrap(async (req, res) => {
     await q('UPDATE wordpress_sites SET fonts=? WHERE id=?', [asJson((req.body && req.body.fonts) || []), req.params.id]);

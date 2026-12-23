@@ -5,11 +5,12 @@ import toast from 'react-hot-toast';
 import {
   Globe, Plus, Trash2, Save, X,
   CheckCircle2, XCircle, Loader, AlertTriangle,
-  KeyRound, Link2, User, ChevronRight,
+  KeyRound, Link2, User, ChevronRight, History,
 } from 'lucide-react';
 import { addSite, updateSite, removeSite } from '../store/slices/wordpressSlice';
 import { saveWordPressSite, deleteWordPressSite } from '../services/firebase';
 import { testWordPressConnection } from '../services/wordpress';
+import SitesJournalPanel from '../components/wordpress/SitesJournalPanel';
 
 const EMPTY_SITE = { name: '', url: '', username: '', password: '' };
 
@@ -242,6 +243,9 @@ export default function WordPress() {
   const sites         = useSelector(s => s.wordpress.sites);
   const firebaseReady = useSelector(s => s.settings.firebaseReady);
   const [activePanel, setActivePanel] = useState(null); // site object ou 'new'
+  // Historique des ajouts / suppressions de sites (23/12/2026) : tenu par le
+  // serveur, lu à l'ouverture du panneau. Voir SitesJournalPanel.
+  const [journalOuvert, setJournalOuvert] = useState(false);
 
   const openNew  = () => setActivePanel({ ...EMPTY_SITE });
   const openSite = (site) => setActivePanel(site);
@@ -280,10 +284,16 @@ export default function WordPress() {
           <h1 className="text-2xl font-bold text-gray-900">WordPress</h1>
           <p className="text-sm text-gray-500 mt-1">Gérez vos sites pour la publication directe</p>
         </div>
-        <button onClick={openNew} className="btn-primary">
-          <Plus size={15} />
-          Ajouter un site
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setJournalOuvert(true)} className="btn-secondary">
+            <History size={15} />
+            Historique
+          </button>
+          <button onClick={openNew} className="btn-primary">
+            <Plus size={15} />
+            Ajouter un site
+          </button>
+        </div>
       </div>
 
       {/* Légende statuts */}
@@ -371,6 +381,11 @@ export default function WordPress() {
             onClose={closePanel}
           />
         )}
+      </AnimatePresence>
+
+      {/* Historique des sites */}
+      <AnimatePresence>
+        {journalOuvert && <SitesJournalPanel key="journal" onClose={() => setJournalOuvert(false)} />}
       </AnimatePresence>
     </div>
   );
