@@ -51,6 +51,30 @@ export const isAuthenticatedApiUrl = (url = '') => {
 };
 
 /**
+ * Ce 401 vient-il de WORDPRESS, relayé par `/api/wordpress`, et non de Tonton ?
+ *
+ * La route relaie le statut que WordPress a répondu, avec le corps
+ * `{ success: false, error }`. Un mot de passe d'application refusé ou une API
+ * REST fermée répondent 401 — et ce 401-là ne dit rien de la session Tonton,
+ * dont le refus (`requireAuth`) a pour corps `{ error }` seul, sans `success`.
+ *
+ * Relevé le 24 décembre 2026 en lisant le code, à l'occasion d'articles
+ * impossibles à publier : l'intercepteur traitait les deux pareil. Un site
+ * WordPress qui refusait Tonton faisait donc afficher « Votre session a expiré »
+ * et RETIRAIT le jeton — le rédacteur était déconnecté de Tonton parce qu'un
+ * site distant avait refusé un mot de passe. Un message faux de plus, le travers
+ * exact que ce module corrige.
+ *
+ * Volontairement ÉTROIT : cette route seulement, et seulement sa signature. Un
+ * vrai 401 de Tonton sur `/api/wordpress` (corps sans `success`) reste une
+ * expiration.
+ */
+export const isRelayedWordPressRefusal = (url = '', corps = null) => {
+  const u = String(url || '');
+  return /\/api\/wordpress(?:[?#]|$)/.test(u) && !!corps && corps.success === false;
+};
+
+/**
  * SIGNALE l'expiration. Idempotent : plusieurs 401 simultanés — c'est le cas
  * normal, huit sondages partent ensemble — ne produisent qu'un seul signal, donc
  * un seul bandeau et un seul arrêt des sondages.

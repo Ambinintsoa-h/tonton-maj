@@ -7,7 +7,7 @@ import { Provider, useSelector } from 'react-redux';
 import { Toaster } from 'react-hot-toast';
 import axios from 'axios';
 import store from './store';
-import { signalSessionExpired, isAuthenticatedApiUrl } from './services/sessionExpiry';
+import { signalSessionExpired, isAuthenticatedApiUrl, isRelayedWordPressRefusal } from './services/sessionExpiry';
 import Login from './pages/Login';
 import SessionExpiredBanner from './components/SessionExpiredBanner';
 import ResetPassword from './pages/ResetPassword';
@@ -80,10 +80,16 @@ axios.interceptors.request.use((config) => {
 //
 // `/api/auth/*` est EXCLU : un mot de passe erroné répond 401 lui aussi, et
 // annoncer « session expirée » sur un échec de connexion serait un message faux.
+//
+// Un 401 de WORDPRESS relayé par `/api/wordpress` est EXCLU aussi (24/12/2026) :
+// c'est le site distant qui refuse Tonton, pas Tonton qui refuse le rédacteur.
+// Voir `isRelayedWordPressRefusal`.
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && isAuthenticatedApiUrl(error.config?.url)) {
+    if (error.response?.status === 401
+        && isAuthenticatedApiUrl(error.config?.url)
+        && !isRelayedWordPressRefusal(error.config?.url, error.response?.data)) {
       signalSessionExpired();
     }
     return Promise.reject(error);
