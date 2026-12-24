@@ -288,6 +288,7 @@ const { assertSafeUrl, fetchFollowingSafeRedirects } = require('./src/server/saf
 const { retirerBlocsInjectes, urlsRestWordPress, estPageWordPress } = require('./src/server/injectedBlocks');
 const { politiqueSuiviHtml } = require('./src/server/linkFollowPolicy');
 const { fetchSitePostUrls } = require('./src/server/sitemapFetch');
+const { adresseFinale } = require('./src/server/adresseFinale');
 
 // ─── Helper erreur (M4) ───────────────────────────────────────────────────────
 // En production, ne jamais exposer e.message dans les 500 — cache la structure interne.
@@ -4231,6 +4232,21 @@ app.post('/api/check-links', requireAuth, async (req, res) => {
     }
   }));
   res.json({ results });
+});
+
+// ─── Adresse finale d'un article (redirections suivies) ──────────────────────
+// Route AJOUTÉE le 24/12/2026 — aucune route existante n'est modifiée.
+// Sert à la PUBLICATION (findPostByUrl, src/services/wordpress.js) : quand
+// l'adresse d'un article a changé sur le site après son traitement, l'ancienne
+// redirige vers la nouvelle, et c'est le seul lien entre les deux (l'API
+// WordPress ne cherche pas par ancien slug). Le navigateur ne peut pas suivre
+// cette redirection ; le serveur le fait, avec la même protection SSRF que
+// /api/scrape, et ne rend QUE l'adresse d'arrivée — jamais le contenu de la page.
+// Toujours 200 : `finalUrl: null` quand on ne sait pas (page qui ne répond pas,
+// adresse refusée), et la recherche de l'article se termine alors comme avant.
+// Voir src/server/adresseFinale.js.
+app.post('/api/resolve-url', requireAuth, async (req, res) => {
+  res.json(await adresseFinale(req.body?.url));
 });
 
 // ─── Proxy Jina AI (scraping & search) ───────────────────────────────────────

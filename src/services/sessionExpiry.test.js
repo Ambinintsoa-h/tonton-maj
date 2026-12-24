@@ -9,7 +9,7 @@
  */
 import {
   isSessionExpired, signalSessionExpired, onSessionExpired,
-  resetSessionExpiry, isAuthenticatedApiUrl,
+  resetSessionExpiry, isAuthenticatedApiUrl, isRelayedWordPressRefusal,
 } from './sessionExpiry';
 
 beforeEach(() => {
@@ -112,5 +112,81 @@ describe('le signal', () => {
     expect(isSessionExpired()).toBe(true);
     resetSessionExpiry();
     expect(isSessionExpired()).toBe(false);
+  });
+});
+
+describe('un 401 de WordPress relayé n\'est pas une session Tonton expirée', () => {
+  // Les deux corps, tels que le serveur les écrit :
+  const REFUS_WORDPRESS = { success: false, error: "Désolé, vous n'avez pas la permission d'émettre une requête pour l'API REST." };
+  const REFUS_TONTON = { error: 'Token JWT invalide ou expiré' };
+
+  it('reconnaît le refus de WordPress relayé par /api/wordpress', () => {
+    expect(isRelayedWordPressRefusal('/api/wordpress', REFUS_WORDPRESS)).toBe(true);
+    expect(isRelayedWordPressRefusal('https://tonton.test/api/wordpress', REFUS_WORDPRESS)).toBe(true);
+    expect(isRelayedWordPressRefusal('/api/wordpress?x=1', REFUS_WORDPRESS)).toBe(true);
+  });
+
+  it('un VRAI 401 de Tonton sur la même route reste une expiration', () => {
+    expect(isRelayedWordPressRefusal('/api/wordpress', REFUS_TONTON)).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/wordpress', { error: 'Session révoquée — reconnectez-vous' })).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/wordpress', null)).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/wordpress', undefined)).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/wordpress', '')).toBe(false);
+  });
+
+  it('ÉTROIT : aucune autre route n\'est concernée, même avec ce corps', () => {
+    expect(isRelayedWordPressRefusal('/api/data/wordpress-sites', REFUS_WORDPRESS)).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/data/wordpress-sites-journal', REFUS_WORDPRESS)).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/wordpress-autre', REFUS_WORDPRESS)).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/wp-tool', REFUS_WORDPRESS)).toBe(false);
+    expect(isRelayedWordPressRefusal('/api/settings', REFUS_WORDPRESS)).toBe(false);
+    expect(isRelayedWordPressRefusal('', REFUS_WORDPRESS)).toBe(false);
+    expect(isRelayedWordPressRefusal(undefined, REFUS_WORDPRESS)).toBe(false);
+  });
+
+  // La décision de l'intercepteur d'App.js, rejouée telle qu'elle y est écrite.
+  const decide = (error) => {
+    if (error.response?.status === 401
+        && isAuthenticatedApiUrl(error.config?.url)
+        && !isRelayedWordPressRefusal(error.config?.url, error.response?.data)) {
+      signalSessionExpired();
+    }
+  };
+
+  it('WordPress refuse la connexion : le jeton Tonton est GARDÉ, aucun bandeau', () => {
+    decide({ config: { url: '/api/wordpress' }, response: { status: 401, data: REFUS_WORDPRESS } });
+    expect(isSessionExpired()).toBe(false);
+    expect(sessionStorage.getItem('tonton_auth_token')).toBe('jeton-de-test');
+  });
+
+  it('la session Tonton expire pendant un appel à /api/wordpress : signalée comme avant', () => {
+    decide({ config: { url: '/api/wordpress' }, response: { status: 401, data: REFUS_TONTON } });
+    expect(isSessionExpired()).toBe(true);
+    expect(sessionStorage.getItem('tonton_auth_token')).toBeNull();
+  });
+
+  it('un 401 sur toute autre route authentifiée : signalé comme avant', () => {
+    decide({ config: { url: '/api/data/skills' }, response: { status: 401, data: { error: 'Non authentifié — connectez-vous sur /login' } } });
+    expect(isSessionExpired()).toBe(true);
+  });
+
+  const fs = require('fs');
+  const path = require('path');
+
+  it('App.js applique bien cette décision', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'App.js'), 'utf8');
+    expect(src).toMatch(/error\.response\?\.status === 401\s*&& isAuthenticatedApiUrl\(error\.config\?\.url\)\s*&& !isRelayedWordPressRefusal\(error\.config\?\.url, error\.response\?\.data\)/);
+  });
+
+  it('le serveur écrit bien ces deux corps — sinon la distinction ne tient plus', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'proxy.js'), 'utf8');
+    // La garde de session ne signe JAMAIS `success: false`.
+    const garde = src.slice(src.indexOf('const requireAuth = '), src.indexOf('const requireRole = '));
+    expect(garde).toMatch(/res\.status\(401\)\.json\(\{ error: /);
+    expect(garde).not.toMatch(/success/);
+    // La route WordPress relaie le statut distant, signé `success: false`.
+    const debut = src.indexOf("app.post('/api/wordpress', requireAuth");
+    expect(debut).toBeGreaterThan(-1);
+    expect(src.slice(debut, debut + 2600)).toMatch(/return res\.status\(status \|\| 500\)\.json\(\{ success: false, error: message \}\);/);
   });
 });

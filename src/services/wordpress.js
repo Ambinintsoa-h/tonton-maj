@@ -17,7 +17,17 @@ const wpRequest = async (site, method, path, body = null) => {
     return { success: true, data: resp.data.data };
   } catch (e) {
     const msg = e.response?.data?.error || e.message;
-    return { success: false, error: msg };
+    // `status` : le statut HTTP reçu (le proxy relaie celui de WordPress), absent
+    // quand rien n'a répondu. `relais` : vrai quand l'échec vient de l'appel à
+    // WordPress, que le proxy signe `success: false` — faux quand c'est Tonton
+    // qui a refusé la requête (session expirée : corps `{ error }` seul).
+    // Deux champs AJOUTÉS : `success` et `error` ne changent pas.
+    return {
+      success: false,
+      error: msg,
+      status: e.response?.status,
+      relais: e.response?.data?.success === false,
+    };
   }
 };
 
@@ -87,8 +97,152 @@ const findPostByNumericId = async (site, articleUrl) => {
 };
 
 /**
- * Cherche un post WordPress par son slug, dans les posts ET les pages.
- * Retourne { success, post: { id, title, link, slug, postType } }
+ * Cherche `slug` dans les posts puis les pages (les types les plus courants).
+ * Rend le premier post accepté par `accepte` (tous, par défaut), le nombre de
+ * recherches auxquelles WordPress a RÉPONDU, et celles qui ont ÉCHOUÉ.
+ *
+ * La distinction est le correctif du 24/12/2026 : un refus de connexion, un
+ * pare-feu ou un délai dépassé se lisaient « Aucun article trouvé » — message
+ * faux, qui envoyait vérifier un slug alors que l'article n'avait jamais été
+ * cherché. Une liste vide et une liste INCONNUE ne doivent pas se ressembler
+ * (même classe de défaut que la règle 11).
+ */
+const chercherParSlug = async (site, slug, accepte = () => true) => {
+  const echecs = [];
+  let reponses = 0;
+  for (const type of ['posts', 'pages']) {
+    const result = await wpRequest(
+      site, 'GET',
+      `/wp-json/wp/v2/${type}?slug=${encodeURIComponent(slug)}&_fields=id,link,title,slug,status,type`
+    );
+    if (!result.success) { echecs.push(result); continue; }
+    // WordPress rend TOUJOURS une liste à cette requête. Autre chose (page de
+    // protection ou de cache servie avec un statut 200) n'est pas une réponse.
+    if (!Array.isArray(result.data)) { echecs.push({ illisible: true }); continue; }
+    reponses += 1;
+    const trouve = result.data.find((p) => accepte(p));
+    if (trouve) return { post: { ...trouve, postType: type }, reponses, echecs };
+  }
+  return { post: null, reponses, echecs };
+};
+
+const hoteDe = (u = '') => {
+  try { return new URL(String(u)).hostname.replace(/^www\./i, '').toLowerCase(); }
+  catch { return ''; }
+};
+
+const nomDuSite = (site) => site?.name || hoteDe(site?.url) || 'ce site';
+
+/** Dit en clair pourquoi une recherche n'a pas abouti. */
+const decrireEchec = ({ status, error, relais, illisible } = {}) => {
+  const detail = String(error || '').trim();
+  const erreur = `(erreur ${status}${detail ? ` : ${detail}` : ''})`;
+  if (illisible) return 'le site a répondu autre chose que la liste attendue (page de protection ou de cache ?)';
+  // 401 NON relayé : c'est Tonton qui refuse, pas WordPress — la session a expiré.
+  if (status === 401 && !relais) return 'votre session Tonton a expiré';
+  if (status === 401 || status === 403) return `WordPress a refusé la connexion de Tonton ${erreur}`;
+  if (!status) return `le site n'a pas répondu${detail ? ` (${detail})` : ''}`;
+  return `la demande a échoué ${erreur}`;
+};
+
+const conseilPour = ({ status, relais, illisible } = {}) => {
+  if (status === 401 && !relais) return ' Reconnectez-vous, puis rouvrez « Publier ».';
+  if (status === 401 || status === 403 || illisible) {
+    return " Vérifiez l'identifiant et le mot de passe d'application de ce site dans la page WordPress de Tonton,"
+      + " et qu'aucune protection du site ne bloque Tonton.";
+  }
+  return ' Réessayez dans un instant.';
+};
+
+/**
+ * Résultat d'une recherche qui n'a pas pu être menée (`partielle` : une des deux
+ * a répondu « rien », l'autre a échoué). `rechercheEchouee` permet à l'appelant
+ * de ne pas annoncer « aucun article ne correspond » quand on n'en sait rien.
+ */
+const echecDeRecherche = (site, slug, echecs, partielle) => {
+  const echec = echecs[0] || {};
+  const cause = `${decrireEchec(echec)}.${conseilPour(echec)}`;
+  const nom = nomDuSite(site);
+  return {
+    success: false,
+    rechercheEchouee: true,
+    status: echec.status,
+    error: partielle
+      ? `Aucun article trouvé avec le slug "${slug}" — mais la recherche est incomplète sur ${nom} : ${cause}`
+      : `L'article n'a pas pu être recherché sur ${nom} : ${cause}`,
+  };
+};
+
+const RESOLVE = '/api/resolve-url';
+
+/**
+ * Adresse à laquelle aboutit `articleUrl`, redirections suivies par le serveur
+ * (src/server/adresseFinale.js) — ou '' si on ne le sait pas. Jamais bloquant :
+ * un serveur pas encore à jour, une page qui ne répond pas ou une réponse
+ * inattendue rendent '', et la recherche se termine comme avant.
+ */
+const adresseFinale = async (articleUrl) => {
+  try {
+    const resp = await axios.post(RESOLVE, { url: articleUrl }, { timeout: 20000 });
+    const finale = resp?.data?.finalUrl;
+    return typeof finale === 'string' ? finale : '';
+  } catch { return ''; }
+};
+
+/**
+ * L'article n'est plus à l'adresse que Tonton connaît — celle-ci REDIRIGE-t-elle
+ * vers lui ?
+ *
+ * Constaté le 24/12/2026 sur supply-chain.net : l'adresse de deux articles avait
+ * changé sur le site après leur traitement (`/kuehnenagel/` →
+ * `/kuehne-nagel-international-leader-logistique-mondiale/`). L'ancien slug ne
+ * désigne plus rien dans l'API WordPress, qui n'offre aucune recherche par
+ * ancien slug : la redirection est la seule source qui relie les deux adresses.
+ *
+ * GARDE-FOUS — on publie sur ce post, il ne doit pas y avoir de doute :
+ *   • le post est cherché par l'API WordPress du site choisi, jamais deviné ;
+ *   • son `link` doit avoir EXACTEMENT le chemin de l'adresse d'arrivée (même
+ *     garde que la recherche par ID) : une redirection vers une catégorie, une
+ *     page d'attente ou un article homonyme ne désigne rien ;
+ *   • l'adresse d'arrivée doit être sur l'hôte de l'article ou sur celui du post
+ *     (« www. » ignoré) : une redirection vers un AUTRE site ne désigne rien non
+ *     plus, même si un chemin y coïncide ;
+ *   • une redirection vers l'accueil (chemin vide) n'est pas suivie.
+ * Le post rendu porte `adresseChangee` — c'est DIT au rédacteur avant de publier.
+ */
+const chercherParRedirection = async (site, articleUrl) => {
+  const finale = await adresseFinale(articleUrl);
+  const voulu = cheminDe(finale);
+  if (!voulu || voulu === cheminDe(articleUrl)) return { post: null, echecs: [] };
+
+  const memeArticle = (p) => cheminDe(p?.link) === voulu
+    && [hoteDe(articleUrl), hoteDe(p?.link)].includes(hoteDe(finale));
+  const marquer = (p) => ({ ...p, adresseChangee: { de: articleUrl, vers: finale } });
+
+  const parId = await findPostByNumericId(site, finale);
+  if (parId && memeArticle(parId)) return { post: marquer(parId), echecs: [] };
+
+  const slug = extractSlug(finale);
+  if (!slug) return { post: null, echecs: [] };
+  const r = await chercherParSlug(site, slug, memeArticle);
+  return { post: r.post ? marquer(r.post) : null, echecs: r.echecs };
+};
+
+/**
+ * Ce post a-t-il été retrouvé en suivant la redirection de CETTE URL ?
+ * Sert à la publication : le slug du post n'est alors plus celui de l'URL de
+ * l'article, et un contrôle fondé sur le seul slug le prendrait pour un autre.
+ */
+export const retrouveParRedirection = (articleUrl, post) => {
+  const voulu = cheminDe(articleUrl);
+  return !!voulu && !!post?.adresseChangee && cheminDe(post.adresseChangee.de) === voulu;
+};
+
+/**
+ * Retrouve le post WordPress d'un article depuis son URL, dans les posts ET les
+ * pages : par ID, par slug, puis en suivant la redirection de l'adresse.
+ * Retourne { success, post: { id, title, link, slug, postType, adresseChangee? } }
+ * ou { success: false, error, rechercheEchouee? }.
  */
 export const findPostByUrl = async (site, articleUrl) => {
   try {
@@ -101,17 +255,19 @@ export const findPostByUrl = async (site, articleUrl) => {
     const slug = extractSlug(articleUrl);
     if (!slug) return { success: false, error: "Impossible d'extraire le slug depuis l'URL" };
 
-    // Chercher dans posts puis pages (les types les plus courants)
-    for (const type of ['posts', 'pages']) {
-      const result = await wpRequest(
-        site, 'GET',
-        `/wp-json/wp/v2/${type}?slug=${encodeURIComponent(slug)}&_fields=id,link,title,slug,status,type`
-      );
-      if (result.success && Array.isArray(result.data) && result.data.length > 0) {
-        return { success: true, post: { ...result.data[0], postType: type } };
-      }
-    }
+    const direct = await chercherParSlug(site, slug);
+    if (direct.post) return { success: true, post: direct.post };
 
+    // WordPress n'a répondu à AUCUNE des deux recherches : on ne sait pas si
+    // l'article existe. Inutile de suivre une redirection — la recherche qui
+    // suivrait échouerait de la même façon.
+    if (direct.reponses === 0) return echecDeRecherche(site, slug, direct.echecs, false);
+
+    const suivi = await chercherParRedirection(site, articleUrl);
+    if (suivi.post) return { success: true, post: suivi.post };
+
+    const echecs = [...direct.echecs, ...suivi.echecs];
+    if (echecs.length > 0) return echecDeRecherche(site, slug, echecs, true);
     return { success: false, error: `Aucun article trouvé avec le slug "${slug}"` };
   } catch (e) {
     return { success: false, error: e.message };

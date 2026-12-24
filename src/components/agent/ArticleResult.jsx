@@ -18,7 +18,7 @@ import { exportAsText, exportAsHtml, exportAsMarkdown, copyToClipboard, stripPar
 // déposait un article sur le site sans jamais mettre à jour celui qu'on visait.
 // L'export reste en place dans le service (utilisé ailleurs / réutilisable) ;
 // c'est l'éditeur qui ne crée plus rien à l'aveugle.
-import { updatePost, findPostByUrl, getMajOptions } from '../../services/wordpress';
+import { updatePost, findPostByUrl, getMajOptions, retrouveParRedirection } from '../../services/wordpress';
 import { parseMajOptions, buildMajMeta, META_DATE_MAJ, META_VALIDE_PAR } from '../../utils/majOptions';
 import BubbleToolbar from './BubbleToolbar';
 import TableToolbar from './TableToolbar';
@@ -4428,12 +4428,17 @@ export default function ArticleResult() {
     // ce qui écraserait un AUTRE article du même site. On ne garde la cible que si son
     // slug correspond à l'URL de l'article affiché ; sinon on retrouve le bon post par
     // son slug (findPostByUrl = source de vérité). Si rien ne correspond → pas de cible.
+    // `rechercheEchouee` : la recherche n'a pas pu être MENÉE (WordPress a refusé la
+    // connexion, n'a pas répondu…). Ce n'est pas « aucun article ne correspond », et
+    // le message d'annulation plus bas ne doit pas le prétendre (24/12/2026).
+    let rechercheEchouee = '';
     {
       const articleSlug = slugOfUrl(articleUrl);
       const targetSlug  = slugOfUrl(postToUse?.link) || (postToUse?.slug || '').toLowerCase();
       if (!postToUse || !articleSlug || articleSlug !== targetSlug) {
         const found = articleUrl ? await findPostByUrl(site, articleUrl) : { success: false };
         postToUse = found.success ? found.post : null;
+        if (!found.success && found.rechercheEchouee) rechercheEchouee = found.error || '';
       }
     }
 
@@ -4447,10 +4452,15 @@ export default function ArticleResult() {
       // (source de vérité, déjà vérifiée plus haut) et NON sur wpMcpData.postLink, qui
       // peut être absent après un upload/réouverture — ce qui faisait silencieusement
       // sauter la mise à jour de l'image à la une.
+      // Un article dont l'adresse a changé sur le site est retrouvé en suivant sa
+      // redirection (findPostByUrl) : son slug n'est plus celui de l'URL, mais c'est
+      // bien lui. Sans cette seconde condition, son image à la une ne partirait pas,
+      // en silence — le défaut exact décrit ci-dessus.
       const featuredMatchesTarget =
         !!wpMcpData?.featuredMediaId &&
         !!articleUrl &&
-        slugOfUrl(articleUrl) === slugOfUrl(postToUse?.link);
+        (slugOfUrl(articleUrl) === slugOfUrl(postToUse?.link)
+          || retrouveParRedirection(articleUrl, postToUse));
 
       const postData = { content: htmlContent, status: wantDraft ? 'draft' : 'publish' };
       // Titre : voir `titlePublish.js`. Le drapeau seul ne suffit pas — il retombait
@@ -4532,6 +4542,10 @@ export default function ArticleResult() {
           + `ou relancez la MAJ depuis son URL.`,
           { duration: 12000 },
         );
+      } else if (rechercheEchouee) {
+        // L'article n'a pas été cherché jusqu'au bout : dire « aucun article ne
+        // correspond » enverrait vérifier un slug qui est peut-être le bon.
+        toast.error(`Publication annulée. ${rechercheEchouee}`, { duration: 15000 });
       } else {
         toast.error(
           `Publication annulée : aucun article de ${site.name} ne correspond à ${slugOfUrl(articleUrl) || articleUrl}. `
@@ -5279,6 +5293,15 @@ export default function ArticleResult() {
                               {!wpFoundPost && !wpSearching && wpNotFoundReason && showWP === site.id && (
                                 <p className="px-3 py-1.5 text-[11px] text-amber-600 leading-snug">
                                   <AlertTriangle size={13} className="inline text-amber-500 shrink-0" /> {wpNotFoundReason}
+                                </p>
+                              )}
+                              {/* Article retrouvé en suivant la redirection de son adresse : le
+                                  rédacteur publie sur une adresse qui n'est plus celle de Tonton —
+                                  c'est dit AVANT qu'il clique. */}
+                              {wpFoundPost?.adresseChangee && !wpSearching && showWP === site.id && (
+                                <p className="px-3 py-1.5 text-[11px] text-blue-700 leading-snug break-words" data-adresse-changee="1">
+                                  L'adresse de cet article a changé sur le site. La publication mettra à jour
+                                  l'article qui se trouve maintenant à : {wpFoundPost.link || wpFoundPost.adresseChangee.vers}
                                 </p>
                               )}
                             </div>
